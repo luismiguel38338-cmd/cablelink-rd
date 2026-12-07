@@ -15,22 +15,26 @@ import com.example.model.CableInspectionResult
 import com.example.model.ConnectionLogEntry
 import com.example.model.ConnectionUiState
 import com.example.model.DeviceRole
+import com.example.model.DiscoveredPeerDevice
 import com.example.model.FileCategory
 import com.example.model.FileHashResult
 import com.example.model.InstalledAppInfo
 import com.example.model.OptimizerStorageBreakdown
 import com.example.model.PeerDeviceTelemetry
+import com.example.model.PendingAuthorizationRequest
 import com.example.model.QuickNoteMessage
 import com.example.model.RemoteCommandType
 import com.example.model.RemoteControlLogEntry
 import com.example.model.ScreenQuality
 import com.example.model.ScreenShareState
+import com.example.model.SessionPermissions
 import com.example.model.SharedClipboardState
 import com.example.model.SmartSyncSummary
 import com.example.model.SpeedTestResult
 import com.example.model.TransferCandidate
 import com.example.model.TransferSessionState
 import com.example.model.UsbDiagnosticSnapshot
+import com.example.model.WirelessLinkState
 import com.example.model.formatBytes
 import com.example.update.AppUpdateUiState
 import com.example.update.AutoUpdateMode
@@ -66,6 +70,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val connectionLogger = app.connectionLogger
 
     val connectionState: StateFlow<ConnectionUiState> = usbLinkManager.connectionState
+    val wirelessState: StateFlow<WirelessLinkState> = usbLinkManager.wirelessState
+    val discoveredPeers: StateFlow<List<DiscoveredPeerDevice>> = usbLinkManager.discoveredPeers
+    val pendingAuthRequest: StateFlow<PendingAuthorizationRequest?> = usbLinkManager.pendingAuthRequest
     val transferState: StateFlow<TransferSessionState> = usbLinkManager.transferState
     val screenShareState: StateFlow<ScreenShareState> = usbLinkManager.screenShareState
     val clipboardState: StateFlow<SharedClipboardState> = usbLinkManager.clipboardState
@@ -544,17 +551,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsStore.resetDefaults() }
     }
 
-    // ---------- CENTRO DE CONTROL REMOTO Y NOTAS USB ----------
+    // ---------- SINCRONIZACIÓN INALÁMBRICA Y AUTORIZACIÓN ----------
+
+    fun startWirelessHosting() = usbLinkManager.startWirelessHosting()
+    fun startWirelessDiscovery() = usbLinkManager.startWirelessDiscovery()
+    fun regenerateWirelessPin() = usbLinkManager.regenerateWirelessPin()
+    fun refreshWirelessIp() = usbLinkManager.refreshWirelessIp()
+
+    fun connectWirelessPeer(
+        host: String,
+        port: Int,
+        pairingCode: String,
+        requestedPermissions: SessionPermissions = SessionPermissions()
+    ) = usbLinkManager.connectWirelessPeer(host, port, pairingCode, requestedPermissions)
+
+    fun respondToAuthorization(
+        approved: Boolean,
+        granted: SessionPermissions = SessionPermissions()
+    ) = usbLinkManager.respondToAuthorization(approved, granted)
+
+    fun updateSessionPermissions(permissions: SessionPermissions) =
+        usbLinkManager.updateSessionPermissions(permissions)
+
+    fun revokeSessionAndDisconnect() = usbLinkManager.revokeSessionAndDisconnect()
+    fun stopWirelessMode() = usbLinkManager.stopWirelessMode()
+
+    // ---------- CENTRO DE CONTROL REMOTO Y NOTAS ----------
 
     fun sendRemoteCommand(command: RemoteCommandType, argument: String = "") {
         viewModelScope.launch(Dispatchers.IO) {
-            if (!connectionState.value.isDataChannelReady) {
-                _toolsFeedbackMessage.value = "Conecta ambos teléfonos por cable USB para controlar el otro equipo."
+            if (!connectionState.value.isAuthorizedSession) {
+                _toolsFeedbackMessage.value = "Enlaza y autoriza ambos teléfonos (por cable USB o sin cable) primero."
                 return@launch
             }
             val ok = usbLinkManager.sendRemoteCommand(command, argument)
             if (!ok) {
-                _toolsFeedbackMessage.value = "No se pudo enviar «${command.label}» por USB."
+                _toolsFeedbackMessage.value = "No se pudo enviar «${command.label}»."
             }
         }
     }
@@ -566,13 +598,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun sendQuickNote(text: String) {
         if (text.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
-            if (!connectionState.value.isDataChannelReady) {
-                _toolsFeedbackMessage.value = "Conecta ambos teléfonos por cable USB para enviar notas directas."
+            if (!connectionState.value.isAuthorizedSession) {
+                _toolsFeedbackMessage.value = "Enlaza y autoriza ambos teléfonos antes de enviar notas."
                 return@launch
             }
             val ok = usbLinkManager.sendQuickNote(text)
             if (!ok) {
-                _toolsFeedbackMessage.value = "No se pudo enviar la nota por el canal USB."
+                _toolsFeedbackMessage.value = "No se pudo enviar la nota."
             }
         }
     }

@@ -24,38 +24,83 @@ enum class UsbHardwareStatus {
     RECONNECTING,
     CONNECTED_HOST,
     CONNECTED_ACCESSORY,
+    CONNECTED_WIRELESS,
     UNSUPPORTED_OR_CHARGE_ONLY
 }
 
 /**
- * Estado completo de la conexión entre ambos teléfonos.
+ * Canal físico o inalámbrico actualmente en uso entre ambos teléfonos.
+ */
+enum class ConnectionMode(val label: String) {
+    NONE("Sin enlace"),
+    USB_CABLE("Cable USB"),
+    WIRELESS_LINK("Sin cable (Wi-Fi)")
+}
+
+/**
+ * Estado del flujo de autorización mutua de sesión entre dos teléfonos.
+ */
+enum class AuthorizationStatus(val label: String) {
+    NONE("Sin autorizar"),
+    WAITING_PEER_APPROVAL("Esperando autorización del otro equipo"),
+    PENDING_LOCAL_APPROVAL("Solicitud de autorización recibida"),
+    AUTHORIZED("Autorizado"),
+    REJECTED("Autorización rechazada")
+}
+
+/**
+ * Permisos granulares activos para la sesión enlazada.
+ */
+@Serializable
+data class SessionPermissions(
+    val allowFiles: Boolean = true,
+    val allowScreenShare: Boolean = true,
+    val allowRemoteControl: Boolean = true
+) {
+    val activeCount: Int
+        get() = listOf(allowFiles, allowScreenShare, allowRemoteControl).count { it }
+}
+
+/**
+ * Estado completo de la conexión entre ambos teléfonos (por cable USB o sin cable).
  */
 data class ConnectionUiState(
     val hardwareStatus: UsbHardwareStatus = UsbHardwareStatus.DISCONNECTED,
+    val connectionMode: ConnectionMode = ConnectionMode.NONE,
     val localModel: String = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim(),
     val localRole: DeviceRole = DeviceRole.NONE,
     val peerModel: String? = null,
     val peerRole: DeviceRole = DeviceRole.NONE,
     val roleConflict: Boolean = false,
     val diagnosticMessage: String? = null,
-    val activeUsbModeLabel: String = "Sin cable",
+    val activeUsbModeLabel: String = "Sin enlace",
     val usbPermissionPending: Boolean = false,
     val lastPingLatencyMs: Long? = null,
     val reconnectAttempt: Int = 0,
-    val isChargeOnlyCable: Boolean = false
+    val isChargeOnlyCable: Boolean = false,
+    val authorizationStatus: AuthorizationStatus = AuthorizationStatus.NONE,
+    val grantedPermissions: SessionPermissions = SessionPermissions()
 ) {
     val isCablePhysicallyConnected: Boolean
         get() = hardwareStatus != UsbHardwareStatus.DISCONNECTED
+
+    val isWirelessConnected: Boolean
+        get() = hardwareStatus == UsbHardwareStatus.CONNECTED_WIRELESS
 
     val isReconnecting: Boolean
         get() = hardwareStatus == UsbHardwareStatus.RECONNECTING
 
     val isDataChannelReady: Boolean
         get() = hardwareStatus == UsbHardwareStatus.CONNECTED_HOST ||
-            hardwareStatus == UsbHardwareStatus.CONNECTED_ACCESSORY
+            hardwareStatus == UsbHardwareStatus.CONNECTED_ACCESSORY ||
+            hardwareStatus == UsbHardwareStatus.CONNECTED_WIRELESS
+
+    val isAuthorizedSession: Boolean
+        get() = isDataChannelReady && authorizationStatus == AuthorizationStatus.AUTHORIZED
 
     val isBothPhonesReady: Boolean
         get() = isDataChannelReady &&
+            authorizationStatus == AuthorizationStatus.AUTHORIZED &&
             peerModel != null &&
             localRole != DeviceRole.NONE &&
             peerRole != DeviceRole.NONE &&
@@ -380,6 +425,42 @@ data class FileHashResult(
     val sha256: String = "",
     val md5: String = "",
     val isComputing: Boolean = false
+)
+
+/**
+ * Solicitud entrante de autorización mutua para enlazar dos dispositivos.
+ */
+data class PendingAuthorizationRequest(
+    val requestId: String,
+    val peerModel: String,
+    val transportLabel: String,
+    val pairingCode: String,
+    val requestedPermissions: SessionPermissions,
+    val codeMatched: Boolean
+)
+
+/**
+ * Teléfono cercano detectado en la misma red Wi-Fi o Zona Wi-Fi ejecutando CABLELINK RD.
+ */
+data class DiscoveredPeerDevice(
+    val serviceName: String,
+    val displayName: String,
+    val hostAddress: String,
+    val port: Int,
+    val discoveredAtMillis: Long = System.currentTimeMillis()
+)
+
+/**
+ * Estado del motor inalámbrico local sin cable (Wi-Fi / Hotspot / NSD).
+ */
+data class WirelessLinkState(
+    val isHosting: Boolean = false,
+    val isScanning: Boolean = false,
+    val isConnecting: Boolean = false,
+    val localIp: String = "",
+    val localPort: Int = 0,
+    val pairingCode: String = "4829",
+    val statusMessage: String = "Listo para sincronizar dos teléfonos sin cable en la misma red Wi-Fi o Zona Wi-Fi."
 )
 
 /**

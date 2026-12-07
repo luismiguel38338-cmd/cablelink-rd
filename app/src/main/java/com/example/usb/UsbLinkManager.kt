@@ -19,22 +19,28 @@ import com.example.data.SettingsDataStore
 import com.example.media.MediaStorageHelper
 import com.example.media.ScreenCastEngine
 import com.example.model.AppSettings
+import com.example.model.AuthorizationStatus
 import com.example.model.CableInspectionResult
+import com.example.model.ConnectionMode
 import com.example.model.ConnectionUiState
 import com.example.model.DeviceRole
+import com.example.model.DiscoveredPeerDevice
 import com.example.model.FileItemStatus
 import com.example.model.FileTransferProgress
 import com.example.model.PeerDeviceTelemetry
+import com.example.model.PendingAuthorizationRequest
 import com.example.model.QuickNoteMessage
 import com.example.model.RemoteCommandType
 import com.example.model.RemoteControlLogEntry
 import com.example.model.ScreenQuality
 import com.example.model.ScreenShareState
+import com.example.model.SessionPermissions
 import com.example.model.SharedClipboardState
 import com.example.model.SpeedTestResult
 import com.example.model.TransferCandidate
 import com.example.model.TransferSessionState
 import com.example.model.UsbHardwareStatus
+import com.example.model.WirelessLinkState
 import com.example.service.CableTransferService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -62,9 +68,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Orquestador central único a nivel de aplicación para el enlace físico USB entre teléfonos.
- * Vive en CableLinkApp (nunca en pantallas), recuerda permisos USB sin bucles, mantiene
- * latido cada 2 s con ventana de reconexión de 10 s y comparte el mismo canal con todas las herramientas.
+ * Orquestador central único a nivel de aplicación para el enlace directo entre teléfonos
+ * (por cable USB Host/AOA o sincronización inalámbrica sin cable en red local Wi-Fi).
+ * Gestiona la autorización mutua, permisos por sesión, latido cada 2 s y todas las herramientas.
  */
 class UsbLinkManager(
     private val context: Context,
@@ -74,7 +80,8 @@ class UsbLinkManager(
     private val feedbackNotifier: FeedbackNotifier,
     val screenCastEngine: ScreenCastEngine,
     private val logger: ConnectionLogger,
-    private val remoteDeviceExecutor: RemoteDeviceExecutor
+    private val remoteDeviceExecutor: RemoteDeviceExecutor,
+    private val wirelessSyncEngine: WirelessSyncEngine = WirelessSyncEngine(context, logger)
 ) {
     companion object {
         const val ACTION_USB_PERMISSION = "com.lmproduce.cablelink.USB_PERMISSION"
@@ -86,6 +93,12 @@ class UsbLinkManager(
 
     private val _connectionState = MutableStateFlow(ConnectionUiState())
     val connectionState: StateFlow<ConnectionUiState> = _connectionState.asStateFlow()
+
+    val wirelessState: StateFlow<WirelessLinkState> = wirelessSyncEngine.wirelessState
+    val discoveredPeers: StateFlow<List<DiscoveredPeerDevice>> = wirelessSyncEngine.discoveredPeers
+
+    private val _pendingAuthRequest = MutableStateFlow<PendingAuthorizationRequest?>(null)
+    val pendingAuthRequest: StateFlow<PendingAuthorizationRequest?> = _pendingAuthRequest.asStateFlow()
 
     private val _transferState = MutableStateFlow(TransferSessionState())
     val transferState: StateFlow<TransferSessionState> = _transferState.asStateFlow()
@@ -493,7 +506,8 @@ class UsbLinkManager(
     private fun attachTransport(
         transport: UsbTransport,
         status: UsbHardwareStatus,
-        label: String
+        label: String,
+        initialAuthStatus: AuthorizationStatus? = null
     ) {
         reconnectJob?.cancel()
         reconnectJob = null
@@ -502,16 +516,28 @@ class UsbLinkManager(
         aoaGraceUntilMs = 0L
         lastPongReceivedMs = System.currentTimeMillis()
         activeTransport = transport
-        logger.record("ENLACE", "Canal USB abierto correctamente: $label (${transport.modeDescription})")
+        val mode = if (status == UsbHardwareStatus.CONNECTED_WIRELESS) {
+            ConnectionMode.WIRELESS_LINK
+        } else {
+            ConnectionMode.USB_CABLE
+        }
+        val resolvedAuth = initialAuthStatus ?: if (mode == ConnectionMode.USB_CABLE) {
+            AuthorizationStatus.AUTHORIZED
+        } else {
+            AuthorizationStatus.PENDING_LOCAL_APPROVAL
+        }
+        logger.record("ENLACE", "Canal abierto correctamente: $label (${transport.modeDescription})")
 
         _connectionState.update {
             it.copy(
                 hardwareStatus = status,
+                connectionMode = mode,
                 usbPermissionPending = false,
                 reconnectAttempt = 0,
                 isChargeOnlyCable = false,
                 activeUsbModeLabel = label,
-                diagnosticMessage = null
+                diagnosticMessage = null,
+                authorizationStatus = resolvedAuth
             )
         }
         startReaderLoop(transport)
@@ -520,6 +546,17 @@ class UsbLinkManager(
 
         scope.launch {
             val settings = settingsDataStore.settingsFlow.first()
+            if (mode == ConnectionMode.USB_CABLE) {
+                _connectionState.update {
+                    it.copy(
+                        grantedPermissions = SessionPermissions(
+                            allowFiles = true,
+                            allowScreenShare = true,
+                            allowRemoteControl = settings.allowRemoteControl
+                        )
+                    )
+                }
+            }
             if (settings.keepConnectionScreenOff && !_transferState.value.isActive) {
                 CableTransferService.keepAliveLink(context, label)
             }
@@ -750,7 +787,27 @@ class UsbLinkManager(
             }
 
             CableProtocol.PacketType.FILE_META -> {
+                val state = _connectionState.value
                 val meta = CableProtocol.decodeJson<CableProtocol.FileMetaPayload>(packet.payload)
+                if (!state.isAuthorizedSession || !state.grantedPermissions.allowFiles) {
+                    activeTransport?.let { transport ->
+                        val rejectAck = CableProtocol.FileAckPayload(
+                            fileId = meta.fileId,
+                            receivedBytes = 0L,
+                            verified = false,
+                            errorMessage = "Recepción de archivos no autorizada en esta sesión."
+                        )
+                        runCatching {
+                            CableProtocol.writePacket(
+                                transport.outputStream,
+                                CableProtocol.PacketType.FILE_ACK,
+                                CableProtocol.encodeJson(rejectAck)
+                            )
+                        }
+                    }
+                    logger.record("AUTORIZACION", "Archivo rechazado por falta de autorización: ${meta.fileName}")
+                    return
+                }
                 prepareIncomingFile(meta)
             }
 
@@ -765,6 +822,11 @@ class UsbLinkManager(
             }
 
             CableProtocol.PacketType.SCREEN_CONFIG -> {
+                val state = _connectionState.value
+                if (!state.isAuthorizedSession || !state.grantedPermissions.allowScreenShare) {
+                    logger.record("AUTORIZACION", "Compartir pantalla bloqueado por permisos de sesión.")
+                    return
+                }
                 val config = CableProtocol.decodeJson<CableProtocol.ScreenConfigPayload>(packet.payload)
                 remoteWidth = config.width
                 remoteHeight = config.height
@@ -869,10 +931,14 @@ class UsbLinkManager(
             CableProtocol.PacketType.REMOTE_COMMAND -> {
                 val cmdPayload = CableProtocol.decodeJson<CableProtocol.RemoteCommandPayload>(packet.payload)
                 val settings = settingsDataStore.settingsFlow.first()
+                val conn = _connectionState.value
+                val allowExec = settings.allowRemoteControl &&
+                    conn.isAuthorizedSession &&
+                    conn.grantedPermissions.allowRemoteControl
                 val ack = withContext(Dispatchers.Main) {
-                    remoteDeviceExecutor.execute(cmdPayload, settings.allowRemoteControl)
+                    remoteDeviceExecutor.execute(cmdPayload, allowExec)
                 }
-                val peerName = _connectionState.value.peerModel ?: "Otro dispositivo"
+                val peerName = conn.peerModel ?: "Otro dispositivo"
                 appendRemoteControlLog(
                     RemoteControlLogEntry(
                         id = cmdPayload.commandId,
@@ -880,7 +946,7 @@ class UsbLinkManager(
                         direction = "RECIBIDO",
                         peerName = peerName,
                         timeLabel = currentTimeLabel(),
-                        statusLabel = if (ack.executed) "EJECUTADO" else if (!settings.allowRemoteControl) "BLOQUEADO" else "ERROR",
+                        statusLabel = if (ack.executed) "EJECUTADO" else if (!allowExec) "BLOQUEADO" else "ERROR",
                         detail = ack.message
                     )
                 )
@@ -949,7 +1015,58 @@ class UsbLinkManager(
                         timeLabel = currentTimeLabel()
                     )).takeLast(60)
                 }
-                logger.record("NOTAS", "Nota rápida recibida por USB (${note.text.length} caracteres)")
+                logger.record("NOTAS", "Nota rápida recibida (${note.text.length} caracteres)")
+            }
+
+            CableProtocol.PacketType.PAIR_AUTH_REQUEST -> {
+                val req = CableProtocol.decodeJson<CableProtocol.PairAuthRequestPayload>(packet.payload)
+                val localPin = wirelessSyncEngine.wirelessState.value.pairingCode
+                val pinMatches = req.pairingCode.isNotBlank() && req.pairingCode == localPin
+                val requestedPerms = SessionPermissions(
+                    allowFiles = req.requestFiles,
+                    allowScreenShare = req.requestScreen,
+                    allowRemoteControl = req.requestRemote
+                )
+                _pendingAuthRequest.value = PendingAuthorizationRequest(
+                    requestId = req.requestId,
+                    peerModel = req.deviceModel,
+                    transportLabel = req.transportKind,
+                    pairingCode = req.pairingCode,
+                    requestedPermissions = requestedPerms,
+                    codeMatched = pinMatches
+                )
+                _connectionState.update {
+                    it.copy(
+                        peerModel = req.deviceModel,
+                        authorizationStatus = AuthorizationStatus.PENDING_LOCAL_APPROVAL
+                    )
+                }
+                logger.record("AUTORIZACION", "Solicitud de enlace de ${req.deviceModel} (código ${req.pairingCode}, coincide=$pinMatches)")
+            }
+
+            CableProtocol.PacketType.PAIR_AUTH_RESPONSE -> {
+                val resp = CableProtocol.decodeJson<CableProtocol.PairAuthResponsePayload>(packet.payload)
+                if (resp.approved) {
+                    val granted = SessionPermissions(
+                        allowFiles = resp.grantedFiles,
+                        allowScreenShare = resp.grantedScreen,
+                        allowRemoteControl = resp.grantedRemote
+                    )
+                    _connectionState.update {
+                        it.copy(
+                            peerModel = resp.deviceModel.ifBlank { it.peerModel },
+                            authorizationStatus = AuthorizationStatus.AUTHORIZED,
+                            grantedPermissions = granted
+                        )
+                    }
+                    logger.record("AUTORIZACION", "Sesión autorizada con ${resp.deviceModel} (${granted.activeCount} permisos)")
+                } else {
+                    _connectionState.update {
+                        it.copy(authorizationStatus = AuthorizationStatus.REJECTED)
+                    }
+                    logger.record("AUTORIZACION", "Autorización rechazada: ${resp.reason}")
+                    handleFinalDisconnect(resp.reason.ifBlank { "Autorización rechazada por el otro dispositivo" })
+                }
             }
         }
     }
@@ -1534,6 +1651,11 @@ class UsbLinkManager(
             CableTransferService.updateProgress(context, _transferState.value.percentInt, 0L, paused = true)
         }
 
+        if (_connectionState.value.connectionMode == ConnectionMode.WIRELESS_LINK) {
+            handleFinalDisconnect("Enlace inalámbrico desconectado")
+            return
+        }
+
         reconnectJob = scope.launch {
             val settings = runCatching { settingsDataStore.settingsFlow.first() }.getOrNull()
             val shouldReconnect = settings?.autoReconnectUsb != false
@@ -1583,6 +1705,7 @@ class UsbLinkManager(
         closeTransportOnly()
         screenCastEngine.stopSenderEncoding()
         screenCastEngine.stopReceiverDecoder()
+        _pendingAuthRequest.value = null
         if (_transferState.value.isActive) {
             pauseRequested.set(true)
             _transferState.update {
@@ -1590,7 +1713,7 @@ class UsbLinkManager(
                     isPaused = true,
                     cableInterrupted = true,
                     speedBytesPerSec = 0L,
-                    errorMessage = "Cable desconectado. Vuelve a conectarlo para reanudar sin empezar de cero."
+                    errorMessage = "Enlace interrumpido. Vuelve a enlazar por USB o Wi-Fi para reanudar sin empezar de cero."
                 )
             }
             CableTransferService.updateProgress(context, _transferState.value.percentInt, 0L, paused = true)
@@ -1603,13 +1726,15 @@ class UsbLinkManager(
         _connectionState.update {
             it.copy(
                 hardwareStatus = UsbHardwareStatus.DISCONNECTED,
+                connectionMode = ConnectionMode.NONE,
                 peerModel = null,
                 peerRole = DeviceRole.NONE,
                 roleConflict = false,
                 reconnectAttempt = 0,
                 lastPingLatencyMs = null,
+                authorizationStatus = AuthorizationStatus.NONE,
                 activeUsbModeLabel = reasonLabel,
-                diagnosticMessage = "Cable desconectado. Conecta ambos teléfonos por USB-C o adaptador OTG para retomar."
+                diagnosticMessage = "Sin enlace activo. Conecta un cable USB-C o sincroniza ambos teléfonos por Wi-Fi."
             )
         }
     }
@@ -1938,6 +2063,160 @@ class UsbLinkManager(
 
     fun clearQuickNotes() {
         _quickNotes.value = emptyList()
+    }
+
+    /**
+     * Activa el modo visible sin cable (Wi-Fi / Zona Wi-Fi) para recibir solicitud de sincronización.
+     */
+    fun startWirelessHosting() {
+        val localModel = _connectionState.value.localModel
+        wirelessSyncEngine.startHosting(localModel) { incomingSocket ->
+            val remoteIp = incomingSocket.inetAddress?.hostAddress ?: "Wi-Fi"
+            val transport = WifiSocketTransport(
+                socket = incomingSocket,
+                modeDescription = "Wi-Fi Directo ($remoteIp)"
+            )
+            attachTransport(
+                transport = transport,
+                status = UsbHardwareStatus.CONNECTED_WIRELESS,
+                label = "Sin cable · Wi-Fi ($remoteIp)",
+                initialAuthStatus = AuthorizationStatus.PENDING_LOCAL_APPROVAL
+            )
+        }
+    }
+
+    fun startWirelessDiscovery() {
+        wirelessSyncEngine.startDiscovery(_connectionState.value.localModel)
+    }
+
+    fun regenerateWirelessPin(): String = wirelessSyncEngine.regeneratePairingCode()
+
+    fun refreshWirelessIp() {
+        wirelessSyncEngine.refreshLocalIp()
+    }
+
+    /**
+     * Conecta por Wi-Fi local al otro teléfono ejecutando CABLELINK RD y solicita autorización mutua.
+     */
+    fun connectWirelessPeer(
+        host: String,
+        port: Int,
+        pairingCode: String,
+        requestedPermissions: SessionPermissions = SessionPermissions()
+    ) {
+        scope.launch {
+            val result = wirelessSyncEngine.connectToHost(host, port)
+            val transport = result.getOrNull() ?: return@launch
+            attachTransport(
+                transport = transport,
+                status = UsbHardwareStatus.CONNECTED_WIRELESS,
+                label = "Sin cable · Wi-Fi ($host)",
+                initialAuthStatus = AuthorizationStatus.WAITING_PEER_APPROVAL
+            )
+            val req = CableProtocol.PairAuthRequestPayload(
+                requestId = UUID.randomUUID().toString().take(8),
+                deviceModel = _connectionState.value.localModel,
+                pairingCode = pairingCode.trim(),
+                transportKind = "Sin cable · Wi-Fi Local",
+                requestFiles = requestedPermissions.allowFiles,
+                requestScreen = requestedPermissions.allowScreenShare,
+                requestRemote = requestedPermissions.allowRemoteControl
+            )
+            runCatching {
+                CableProtocol.writePacket(
+                    transport.outputStream,
+                    CableProtocol.PacketType.PAIR_AUTH_REQUEST,
+                    CableProtocol.encodeJson(req)
+                )
+            }
+            logger.record("AUTORIZACION", "Solicitud de autorización enviada a $host:$port (PIN $pairingCode)")
+        }
+    }
+
+    /**
+     * Responde a una solicitud de autorización entrante aprobando o rechazando los permisos elegidos.
+     */
+    fun respondToAuthorization(
+        approved: Boolean,
+        granted: SessionPermissions = SessionPermissions()
+    ) {
+        val pending = _pendingAuthRequest.value ?: return
+        _pendingAuthRequest.value = null
+        val transport = activeTransport
+
+        scope.launch {
+            val resp = CableProtocol.PairAuthResponsePayload(
+                requestId = pending.requestId,
+                approved = approved,
+                deviceModel = _connectionState.value.localModel,
+                grantedFiles = approved && granted.allowFiles,
+                grantedScreen = approved && granted.allowScreenShare,
+                grantedRemote = approved && granted.allowRemoteControl,
+                reason = if (approved) "Autorizado por el usuario" else "Solicitud rechazada por el usuario"
+            )
+            if (transport != null) {
+                runCatching {
+                    CableProtocol.writePacket(
+                        transport.outputStream,
+                        CableProtocol.PacketType.PAIR_AUTH_RESPONSE,
+                        CableProtocol.encodeJson(resp)
+                    )
+                }
+            }
+            if (approved) {
+                _connectionState.update {
+                    it.copy(
+                        peerModel = pending.peerModel,
+                        authorizationStatus = AuthorizationStatus.AUTHORIZED,
+                        grantedPermissions = granted
+                    )
+                }
+                logger.record("AUTORIZACION", "Autorización concedida a ${pending.peerModel}")
+            } else {
+                logger.record("AUTORIZACION", "Autorización denegada a ${pending.peerModel}")
+                delay(150)
+                handleFinalDisconnect("Solicitud rechazada")
+            }
+        }
+    }
+
+    fun updateSessionPermissions(permissions: SessionPermissions) {
+        _connectionState.update { it.copy(grantedPermissions = permissions) }
+        logger.record("AUTORIZACION", "Permisos de sesión actualizados (${permissions.activeCount} activos)")
+    }
+
+    fun revokeSessionAndDisconnect() {
+        val transport = activeTransport
+        scope.launch {
+            if (transport != null) {
+                val resp = CableProtocol.PairAuthResponsePayload(
+                    requestId = "revoke",
+                    approved = false,
+                    deviceModel = _connectionState.value.localModel,
+                    grantedFiles = false,
+                    grantedScreen = false,
+                    grantedRemote = false,
+                    reason = "Sesión revocada desde el Panel de Control"
+                )
+                runCatching {
+                    CableProtocol.writePacket(
+                        transport.outputStream,
+                        CableProtocol.PacketType.PAIR_AUTH_RESPONSE,
+                        CableProtocol.encodeJson(resp)
+                    )
+                }
+                delay(120)
+            }
+            wirelessSyncEngine.stopAll()
+            handleFinalDisconnect("Sesión cerrada y revocada")
+        }
+    }
+
+    fun stopWirelessMode() {
+        wirelessSyncEngine.stopAll()
+        if (_connectionState.value.connectionMode == ConnectionMode.WIRELESS_LINK) {
+            handleFinalDisconnect("Modo sin cable detenido")
+        }
     }
 
     private fun appendRemoteControlLog(entry: RemoteControlLogEntry) {

@@ -596,8 +596,8 @@ fun SettingsScreen(
 
                     SettingsActionCard(
                         icon = Icons.Rounded.DevicesOther,
-                        title = "Centro de Control Remoto",
-                        subtitle = "Controla multimedia, linterna y timbre del otro teléfono",
+                        title = "Panel de control y sincronización",
+                        subtitle = "Enlace sin cable, autorización por PIN y control remoto",
                         onClick = onOpenRemoteControl,
                         modifier = Modifier.testTag("settings_open_remote_row")
                     )

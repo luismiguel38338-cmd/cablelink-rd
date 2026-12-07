@@ -169,4 +169,60 @@ class CableProtocolTest {
         assertEquals(CableProtocol.PacketType.QUICK_NOTE, pktNote.type)
         assertEquals("Listo para transferir", CableProtocol.decodeJson<CableProtocol.QuickNotePayload>(pktNote.payload).text)
     }
+
+    @Test
+    fun `pair auth request and response roundtrip cleanly over WifiSocketTransport`() {
+        val server = java.net.ServerSocket(0)
+        val clientSocket = java.net.Socket("127.0.0.1", server.localPort)
+        val acceptedSocket = server.accept()
+
+        val clientTransport = com.example.usb.WifiSocketTransport(clientSocket, "Test Wi-Fi")
+        val serverTransport = com.example.usb.WifiSocketTransport(acceptedSocket, "Test Wi-Fi")
+
+        try {
+            val req = CableProtocol.PairAuthRequestPayload(
+                requestId = "auth-7",
+                deviceModel = "Pixel 9",
+                pairingCode = "4829",
+                transportKind = "Wi-Fi Directo",
+                requestFiles = true,
+                requestScreen = false,
+                requestRemote = true
+            )
+            CableProtocol.writePacket(
+                clientTransport.outputStream,
+                CableProtocol.PacketType.PAIR_AUTH_REQUEST,
+                CableProtocol.encodeJson(req)
+            )
+            val receivedReqPkt = CableProtocol.readPacket(serverTransport.inputStream)
+            assertEquals(CableProtocol.PacketType.PAIR_AUTH_REQUEST, receivedReqPkt.type)
+            val decodedReq = CableProtocol.decodeJson<CableProtocol.PairAuthRequestPayload>(receivedReqPkt.payload)
+            assertEquals("4829", decodedReq.pairingCode)
+            assertEquals(false, decodedReq.requestScreen)
+
+            val resp = CableProtocol.PairAuthResponsePayload(
+                requestId = "auth-7",
+                approved = true,
+                deviceModel = "Samsung S24",
+                grantedFiles = true,
+                grantedScreen = false,
+                grantedRemote = true,
+                reason = "Autorizado"
+            )
+            CableProtocol.writePacket(
+                serverTransport.outputStream,
+                CableProtocol.PacketType.PAIR_AUTH_RESPONSE,
+                CableProtocol.encodeJson(resp)
+            )
+            val receivedRespPkt = CableProtocol.readPacket(clientTransport.inputStream)
+            assertEquals(CableProtocol.PacketType.PAIR_AUTH_RESPONSE, receivedRespPkt.type)
+            val decodedResp = CableProtocol.decodeJson<CableProtocol.PairAuthResponsePayload>(receivedRespPkt.payload)
+            assertEquals(true, decodedResp.approved)
+            assertEquals("Samsung S24", decodedResp.deviceModel)
+        } finally {
+            clientTransport.close()
+            serverTransport.close()
+            server.close()
+        }
+    }
 }

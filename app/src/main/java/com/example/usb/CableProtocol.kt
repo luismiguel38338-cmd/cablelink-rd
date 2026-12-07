@@ -51,7 +51,9 @@ object CableProtocol {
         REMOTE_COMMAND(16),
         REMOTE_COMMAND_ACK(17),
         REMOTE_TELEMETRY(18),
-        QUICK_NOTE(19);
+        QUICK_NOTE(19),
+        PAIR_AUTH_REQUEST(20),
+        PAIR_AUTH_RESPONSE(21);
 
         companion object {
             fun fromCode(code: Byte): PacketType? = entries.firstOrNull { it.code == code }
@@ -176,6 +178,28 @@ object CableProtocol {
         val text: String,
         val senderModel: String,
         val sentAtMillis: Long
+    )
+
+    @Serializable
+    data class PairAuthRequestPayload(
+        val requestId: String,
+        val deviceModel: String,
+        val pairingCode: String,
+        val transportKind: String,
+        val requestFiles: Boolean = true,
+        val requestScreen: Boolean = true,
+        val requestRemote: Boolean = true
+    )
+
+    @Serializable
+    data class PairAuthResponsePayload(
+        val requestId: String,
+        val approved: Boolean,
+        val deviceModel: String,
+        val grantedFiles: Boolean = true,
+        val grantedScreen: Boolean = true,
+        val grantedRemote: Boolean = true,
+        val reason: String = ""
     )
 
     data class Packet(

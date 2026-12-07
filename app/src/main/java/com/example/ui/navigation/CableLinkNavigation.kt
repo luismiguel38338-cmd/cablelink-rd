@@ -16,12 +16,14 @@ import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -103,6 +105,9 @@ fun CableLinkRoot(viewModel: MainViewModel) {
     val currentDest = backStackEntry?.destination
 
     val connectionState by viewModel.connectionState.collectAsStateWithLifecycle()
+    val wirelessState by viewModel.wirelessState.collectAsStateWithLifecycle()
+    val discoveredPeers by viewModel.discoveredPeers.collectAsStateWithLifecycle()
+    val pendingAuthRequest by viewModel.pendingAuthRequest.collectAsStateWithLifecycle()
     val transferState by viewModel.transferState.collectAsStateWithLifecycle()
     val screenShareState by viewModel.screenShareState.collectAsStateWithLifecycle()
     val historyItems by viewModel.historyItems.collectAsStateWithLifecycle()
@@ -263,6 +268,7 @@ fun CableLinkRoot(viewModel: MainViewModel) {
                         onSelectRole = { role -> viewModel.selectRole(role) },
                         onSwapRoleOnConflict = { viewModel.swapRoleOnConflict() },
                         onContinueToConnected = { navController.navigate(Route.Connected) },
+                        onOpenWirelessSync = { navController.navigate(Route.RemoteControl) },
                         onBack = { navController.popBackStack() },
                         onOpenSettings = { navController.navigate(Route.Settings) }
                     )
@@ -474,15 +480,26 @@ fun CableLinkRoot(viewModel: MainViewModel) {
                     )
                 }
 
-                // 12 · CENTRO DE CONTROL REMOTO
+                // 12 · PANEL DE CONTROL Y AUTORIZACIÓN (USB + SIN CABLE)
                 composable<Route.RemoteControl> {
                     RemoteControlScreen(
                         connectionState = connectionState,
+                        wirelessState = wirelessState,
+                        discoveredPeers = discoveredPeers,
+                        pendingAuthRequest = pendingAuthRequest,
                         peerTelemetry = peerTelemetry,
                         controlLogs = remoteControlLogs,
                         allowRemoteControl = settings.allowRemoteControl,
                         onToggleAllowRemote = viewModel::updateAllowRemoteControl,
                         onRefreshUsb = viewModel::refreshUsbHardware,
+                        onStartWirelessHosting = viewModel::startWirelessHosting,
+                        onStartWirelessDiscovery = viewModel::startWirelessDiscovery,
+                        onRegenerateWirelessPin = { viewModel.regenerateWirelessPin() },
+                        onConnectWirelessPeer = viewModel::connectWirelessPeer,
+                        onStopWireless = viewModel::stopWirelessMode,
+                        onRespondAuthorization = viewModel::respondToAuthorization,
+                        onUpdateSessionPermissions = viewModel::updateSessionPermissions,
+                        onRevokeSession = viewModel::revokeSessionAndDisconnect,
                         onSendCommand = viewModel::sendRemoteCommand,
                         onOpenLiveScreen = { navController.navigate(Route.ScreenShare) },
                         onClearLogs = viewModel::clearRemoteControlLogs,
@@ -508,5 +525,42 @@ fun CableLinkRoot(viewModel: MainViewModel) {
                 }
             }
         }
+    }
+
+    val incomingAuth = pendingAuthRequest
+    val isInControlPanel = currentDest?.hasRoute<Route.RemoteControl>() == true
+    if (incomingAuth != null && !isInControlPanel) {
+        AlertDialog(
+            onDismissRequest = {},
+            containerColor = NavySurface,
+            title = {
+                Text("Autorizar sincronización", color = com.example.ui.theme.TextPrimary)
+            },
+            text = {
+                Text(
+                    "${incomingAuth.peerModel} solicita sincronizarse (${incomingAuth.transportLabel}) con el código PIN ${incomingAuth.pairingCode}. " +
+                        if (incomingAuth.codeMatched) "El código coincide con tu equipo." else "Verifica el código antes de aceptar.",
+                    color = com.example.ui.theme.TextSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.respondToAuthorization(true, incomingAuth.requestedPermissions)
+                    }
+                ) {
+                    Text("Autorizar", color = CyanAccent)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.respondToAuthorization(false, com.example.model.SessionPermissions(false, false, false))
+                    }
+                ) {
+                    Text("Rechazar", color = com.example.ui.theme.ErrorRed)
+                }
+            }
+        )
     }
 }

@@ -37,7 +37,10 @@ import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.DevicesOther
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -391,7 +394,7 @@ fun HomeScreen(
             Spacer(modifier = Modifier.height(18.dp))
 
             Text(
-                text = "Pasa todo por cable",
+                text = "Pasa todo entre teléfonos",
                 style = MaterialTheme.typography.headlineMedium,
                 color = TextPrimary,
                 textAlign = TextAlign.Center
@@ -400,13 +403,13 @@ fun HomeScreen(
             Spacer(modifier = Modifier.height(6.dp))
 
             Text(
-                text = "Sin internet · Sin WiFi · Directo entre teléfonos",
+                text = "Por cable USB o sin cable (Wi-Fi) · Directo en la misma app",
                 style = MaterialTheme.typography.bodyMedium,
                 color = CyanAccent,
                 textAlign = TextAlign.Center
             )
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             GradientPrimaryButton(
                 text = "EMPEZAR",
@@ -417,9 +420,36 @@ fun HomeScreen(
                     .testTag("home_start_button")
             )
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            // Fila rápida: Centro de Control Remoto + Optimizador del Dispositivo
+            OutlinedButton(
+                onClick = onOpenRemoteControl,
+                shape = RoundedCornerShape(16.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, CyanAccent.copy(alpha = 0.55f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = CyanAccent),
+                modifier = Modifier
+                    .widthIn(max = 360.dp)
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("home_wireless_sync_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Wifi,
+                    contentDescription = null,
+                    tint = CyanAccent,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "SINCRONIZAR SIN CABLE",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = CyanAccent
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Fila rápida: Panel de Control (Sin cable / Autorización / Remoto) + Optimizador
             Row(
                 modifier = Modifier
                     .widthIn(max = 520.dp)
@@ -427,8 +457,12 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 HomeQuickTile(
-                    title = "Control remoto",
-                    subtitle = if (connectionState.isDataChannelReady) "Enlace activo" else "Otro equipo",
+                    title = "Panel de control",
+                    subtitle = when {
+                        connectionState.isWirelessConnected -> "Sin cable activo"
+                        connectionState.isDataChannelReady -> "Enlace autorizado"
+                        else -> "Sin cable y remoto"
+                    },
                     icon = Icons.Rounded.DevicesOther,
                     accent = CyanAccent,
                     onClick = onOpenRemoteControl,

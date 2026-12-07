@@ -14,10 +14,11 @@ import com.example.update.PlayUpdateManager
 import com.example.usb.ConnectionLogger
 import com.example.usb.RemoteDeviceExecutor
 import com.example.usb.UsbLinkManager
+import com.example.usb.WirelessSyncEngine
 
 /**
  * Contenedor principal de dependencias a nivel de aplicación de CABLELINK RD (LM Produce).
- * Garantiza que la conexión USB y el registro sobrevivan a cambios de pantalla y rotaciones.
+ * Garantiza que la conexión USB o inalámbrica y el registro sobrevivan a cambios de pantalla y rotaciones.
  */
 class CableLinkApp : Application() {
 
@@ -33,6 +34,7 @@ class CableLinkApp : Application() {
     val playUpdateManager: PlayUpdateManager by lazy { PlayUpdateManager(this) }
     val connectionLogger: ConnectionLogger by lazy { ConnectionLogger(this) }
     val remoteDeviceExecutor: RemoteDeviceExecutor by lazy { RemoteDeviceExecutor(this, connectionLogger) }
+    val wirelessSyncEngine: WirelessSyncEngine by lazy { WirelessSyncEngine(this, connectionLogger) }
 
     val usbLinkManager: UsbLinkManager by lazy {
         UsbLinkManager(
@@ -43,7 +45,8 @@ class CableLinkApp : Application() {
             feedbackNotifier = feedbackNotifier,
             screenCastEngine = screenCastEngine,
             logger = connectionLogger,
-            remoteDeviceExecutor = remoteDeviceExecutor
+            remoteDeviceExecutor = remoteDeviceExecutor,
+            wirelessSyncEngine = wirelessSyncEngine
         )
     }
 }

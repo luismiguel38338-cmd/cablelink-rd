@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -83,6 +84,7 @@ fun RoleSelectionScreen(
     onSelectRole: (DeviceRole) -> Unit,
     onSwapRoleOnConflict: () -> Unit,
     onContinueToConnected: () -> Unit,
+    onOpenWirelessSync: () -> Unit = {},
     onBack: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -198,7 +200,41 @@ fun RoleSelectionScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(24.dp))
+                    Spacer(modifier = Modifier.height(18.dp))
+
+                    NavyCard(
+                        onClick = onOpenWirelessSync,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("role_wireless_sync_card")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Wifi, contentDescription = null, tint = CyanAccent)
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "¿Sin cable USB? Sincroniza sin cable",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = "Enlaza ambos teléfonos por Wi-Fi o Zona Wi-Fi desde la app",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextSecondary
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = CyanAccent
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(16.dp))
 
                     Text(
                         text = "El otro teléfono debe elegir la opción contraria",
@@ -386,12 +422,11 @@ fun ConnectedScreen(
                             Spacer(modifier = Modifier.height(12.dp))
 
                             Text(
-                                text = if (connectionState.isBothPhonesReady) {
-                                    "CONECTADO"
-                                } else if (connectionState.isDataChannelReady) {
-                                    "ENLACE USB ACTIVO"
-                                } else {
-                                    "ESPERANDO CABLE USB"
+                                text = when {
+                                    connectionState.isBothPhonesReady -> "CONECTADO"
+                                    connectionState.isWirelessConnected -> "ENLACE WI-FI ACTIVO"
+                                    connectionState.isDataChannelReady -> "ENLACE USB ACTIVO"
+                                    else -> "ESPERANDO ENLACE"
                                 },
                                 style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
                                 color = TextPrimary
@@ -404,12 +439,12 @@ fun ConnectedScreen(
                                     connectionState.roleConflict ->
                                         "Conflicto de roles: cambia el rol en uno de los teléfonos"
                                     connectionState.isBothPhonesReady ->
-                                        "Conexión establecida correctamente · Listo para transferir"
+                                        "Conexión establecida (${connectionState.connectionMode.label}) · Listo para transferir"
                                     connectionState.isDataChannelReady ->
                                         "Esperando confirmación del rol del otro teléfono..."
                                     else ->
                                         connectionState.diagnosticMessage
-                                            ?: "Conecta ambos teléfonos por USB-C / OTG y abre CABLELINK RD en ambos"
+                                            ?: "Conecta ambos teléfonos por cable USB o sincroniza sin cable por Wi-Fi"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = TextSecondary,
@@ -421,6 +456,9 @@ fun ConnectedScreen(
                                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     TextButton(onClick = onRefreshUsb) {
                                         Text("Reintentar USB", color = CyanAccent)
+                                    }
+                                    TextButton(onClick = onNavigateRemoteControl) {
+                                        Text("Enlace Wi-Fi", color = SuccessGreen)
                                     }
                                     TextButton(onClick = onChangeRole) {
                                         Text("Cambiar rol", color = ElectricBlue)
@@ -495,8 +533,8 @@ fun ConnectedScreen(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     ActionRowCard(
-                        title = "Control remoto del otro equipo",
-                        subtitle = "Volumen, multimedia, linterna, timbre y registro USB",
+                        title = "Panel de control y autorización",
+                        subtitle = "Enlace sin cable, permisos, multimedia, linterna y registro",
                         icon = Icons.Rounded.DevicesOther,
                         onClick = onNavigateRemoteControl,
                         modifier = Modifier.testTag("connected_remote_control_button")

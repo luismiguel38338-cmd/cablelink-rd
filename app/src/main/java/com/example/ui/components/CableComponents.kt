@@ -258,7 +258,8 @@ fun UsbStatusPill(
 ) {
     val dotColor = when (status) {
         UsbHardwareStatus.CONNECTED_HOST,
-        UsbHardwareStatus.CONNECTED_ACCESSORY -> SuccessGreen
+        UsbHardwareStatus.CONNECTED_ACCESSORY,
+        UsbHardwareStatus.CONNECTED_WIRELESS -> SuccessGreen
         UsbHardwareStatus.CONNECTING_AOA,
         UsbHardwareStatus.RECONNECTING,
         UsbHardwareStatus.CABLE_DETECTED_WAITING_MODE,
