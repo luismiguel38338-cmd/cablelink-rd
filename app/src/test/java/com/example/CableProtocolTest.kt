@@ -114,4 +114,59 @@ class CableProtocolTest {
         org.junit.Assert.assertFalse(com.example.update.PlayUpdateManager.isNewerVersion("v1.0", "1.0"))
         org.junit.Assert.assertFalse(com.example.update.PlayUpdateManager.isNewerVersion("0.9.5", "1.0"))
     }
+
+    @Test
+    fun `remote control, ack, telemetry, and quick note packets roundtrip cleanly`() {
+        val out = ByteArrayOutputStream()
+        val cmd = CableProtocol.RemoteCommandPayload(
+            commandId = "cmd-42",
+            command = com.example.model.RemoteCommandType.TOGGLE_TORCH,
+            argument = "",
+            sentAtMillis = 1730000100L
+        )
+        CableProtocol.writePacket(out, CableProtocol.PacketType.REMOTE_COMMAND, CableProtocol.encodeJson(cmd))
+        val pktCmd = CableProtocol.readPacket(ByteArrayInputStream(out.toByteArray()))
+        assertEquals(CableProtocol.PacketType.REMOTE_COMMAND, pktCmd.type)
+        val decodedCmd = CableProtocol.decodeJson<CableProtocol.RemoteCommandPayload>(pktCmd.payload)
+        assertEquals("cmd-42", decodedCmd.commandId)
+        assertEquals(com.example.model.RemoteCommandType.TOGGLE_TORCH, decodedCmd.command)
+
+        val ackOut = ByteArrayOutputStream()
+        val telemetry = CableProtocol.RemoteTelemetryPayload(
+            deviceModel = "Xiaomi 14",
+            batteryPercent = 82,
+            isCharging = true,
+            batteryTempC = 31.5f,
+            freeStorageBytes = 64_000_000_000L,
+            totalStorageBytes = 128_000_000_000L,
+            mediaVolumePercent = 60,
+            torchOn = true,
+            updatedAtMillis = 1730000200L
+        )
+        val ack = CableProtocol.RemoteCommandAckPayload(
+            commandId = "cmd-42",
+            command = com.example.model.RemoteCommandType.TOGGLE_TORCH,
+            executed = true,
+            message = "Linterna encendida",
+            telemetry = telemetry
+        )
+        CableProtocol.writePacket(ackOut, CableProtocol.PacketType.REMOTE_COMMAND_ACK, CableProtocol.encodeJson(ack))
+        val pktAck = CableProtocol.readPacket(ByteArrayInputStream(ackOut.toByteArray()))
+        assertEquals(CableProtocol.PacketType.REMOTE_COMMAND_ACK, pktAck.type)
+        val decodedAck = CableProtocol.decodeJson<CableProtocol.RemoteCommandAckPayload>(pktAck.payload)
+        assertEquals(true, decodedAck.executed)
+        assertEquals(82, decodedAck.telemetry?.batteryPercent)
+
+        val noteOut = ByteArrayOutputStream()
+        val note = CableProtocol.QuickNotePayload(
+            id = "note-1",
+            text = "Listo para transferir",
+            senderModel = "Pixel 9",
+            sentAtMillis = 1730000300L
+        )
+        CableProtocol.writePacket(noteOut, CableProtocol.PacketType.QUICK_NOTE, CableProtocol.encodeJson(note))
+        val pktNote = CableProtocol.readPacket(ByteArrayInputStream(noteOut.toByteArray()))
+        assertEquals(CableProtocol.PacketType.QUICK_NOTE, pktNote.type)
+        assertEquals("Listo para transferir", CableProtocol.decodeJson<CableProtocol.QuickNotePayload>(pktNote.payload).text)
+    }
 }

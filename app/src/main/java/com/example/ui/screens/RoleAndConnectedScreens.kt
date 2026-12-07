@@ -24,6 +24,8 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.DevicesOther
 import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.SportsEsports
@@ -320,6 +322,8 @@ fun ConnectedScreen(
     onNavigateSendFiles: () -> Unit,
     onNavigateGamesAndApps: () -> Unit,
     onNavigateScreenShare: () -> Unit,
+    onNavigateRemoteControl: () -> Unit,
+    onNavigateOptimizer: () -> Unit,
     onNavigateTools: () -> Unit,
     onChangeRole: () -> Unit,
     onRefreshUsb: () -> Unit,
@@ -491,8 +495,28 @@ fun ConnectedScreen(
                     Spacer(modifier = Modifier.height(12.dp))
 
                     ActionRowCard(
-                        title = "Herramientas USB",
-                        subtitle = "Contactos, portapapeles, solo lo nuevo, velocidad y respaldo",
+                        title = "Control remoto del otro equipo",
+                        subtitle = "Volumen, multimedia, linterna, timbre y registro USB",
+                        icon = Icons.Rounded.DevicesOther,
+                        onClick = onNavigateRemoteControl,
+                        modifier = Modifier.testTag("connected_remote_control_button")
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    ActionRowCard(
+                        title = "Optimizador del dispositivo",
+                        subtitle = "Espacio real, RAM, batería, caché y prueba de disco",
+                        icon = Icons.Rounded.CleaningServices,
+                        onClick = onNavigateOptimizer,
+                        modifier = Modifier.testTag("connected_optimizer_button")
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    ActionRowCard(
+                        title = "Centro de Herramientas",
+                        subtitle = "Contactos, portapapeles, notas, SHA-256, velocidad y respaldo",
                         icon = Icons.Rounded.Build,
                         onClick = onNavigateTools,
                         modifier = Modifier.testTag("connected_tools_button")

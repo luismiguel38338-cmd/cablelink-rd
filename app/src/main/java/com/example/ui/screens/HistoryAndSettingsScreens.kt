@@ -31,8 +31,10 @@ import androidx.compose.material.icons.rounded.Android
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.DevicesOther
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Share
@@ -344,7 +346,10 @@ fun SettingsScreen(
     onUpdateVerifySha256: (Boolean) -> Unit,
     onUpdateUsbChunkSizeKb: (Int) -> Unit,
     onUpdateDefaultQuality: (ScreenQuality) -> Unit,
+    onUpdateAllowRemoteControl: (Boolean) -> Unit,
     onExportConnectionLog: () -> Intent?,
+    onOpenRemoteControl: () -> Unit,
+    onOpenOptimizer: () -> Unit,
     onOpenTools: () -> Unit,
     onResetDefaults: () -> Unit,
     onBack: () -> Unit
@@ -405,6 +410,12 @@ fun SettingsScreen(
                         checked = settings.keepAlivePingEnabled,
                         onCheckedChange = onUpdateKeepAlivePing,
                         modifier = Modifier.testTag("settings_keep_alive_switch")
+                    )
+                    SettingsSwitchRow(
+                        title = "Permitir control remoto desde otro teléfono USB",
+                        checked = settings.allowRemoteControl,
+                        onCheckedChange = onUpdateAllowRemoteControl,
+                        modifier = Modifier.testTag("settings_allow_remote_switch")
                     )
                     SettingsClickRow(
                         title = "Tiempo de espera de conexión:",
@@ -584,9 +595,27 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(10.dp))
 
                     SettingsActionCard(
+                        icon = Icons.Rounded.DevicesOther,
+                        title = "Centro de Control Remoto",
+                        subtitle = "Controla multimedia, linterna y timbre del otro teléfono",
+                        onClick = onOpenRemoteControl,
+                        modifier = Modifier.testTag("settings_open_remote_row")
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    SettingsActionCard(
+                        icon = Icons.Rounded.CleaningServices,
+                        title = "Optimizador del dispositivo",
+                        subtitle = "Espacio real, memoria RAM, batería y limpieza de caché",
+                        onClick = onOpenOptimizer,
+                        modifier = Modifier.testTag("settings_open_optimizer_row")
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    SettingsActionCard(
                         icon = Icons.Rounded.Build,
                         title = "Abrir Centro de Herramientas",
-                        subtitle = "Contactos, portapapeles, velocidad y diagnóstico",
+                        subtitle = "Contactos, notas USB, SHA-256, velocidad y diagnóstico",
                         onClick = onOpenTools,
                         modifier = Modifier.testTag("settings_open_tools_row")
                     )

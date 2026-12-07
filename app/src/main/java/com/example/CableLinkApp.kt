@@ -6,11 +6,13 @@ import com.example.data.FeedbackNotifier
 import com.example.data.HistoryRepository
 import com.example.data.SettingsDataStore
 import com.example.media.ContactsVcfHelper
+import com.example.media.DeviceOptimizerHelper
 import com.example.media.InstalledAppsRepository
 import com.example.media.MediaStorageHelper
 import com.example.media.ScreenCastEngine
 import com.example.update.PlayUpdateManager
 import com.example.usb.ConnectionLogger
+import com.example.usb.RemoteDeviceExecutor
 import com.example.usb.UsbLinkManager
 
 /**
@@ -25,10 +27,12 @@ class CableLinkApp : Application() {
     val mediaStorageHelper: MediaStorageHelper by lazy { MediaStorageHelper(this) }
     val installedAppsRepository: InstalledAppsRepository by lazy { InstalledAppsRepository(this) }
     val contactsVcfHelper: ContactsVcfHelper by lazy { ContactsVcfHelper(this) }
+    val deviceOptimizerHelper: DeviceOptimizerHelper by lazy { DeviceOptimizerHelper(this) }
     val feedbackNotifier: FeedbackNotifier by lazy { FeedbackNotifier(this) }
     val screenCastEngine: ScreenCastEngine by lazy { ScreenCastEngine(this) }
     val playUpdateManager: PlayUpdateManager by lazy { PlayUpdateManager(this) }
     val connectionLogger: ConnectionLogger by lazy { ConnectionLogger(this) }
+    val remoteDeviceExecutor: RemoteDeviceExecutor by lazy { RemoteDeviceExecutor(this, connectionLogger) }
 
     val usbLinkManager: UsbLinkManager by lazy {
         UsbLinkManager(
@@ -38,7 +42,8 @@ class CableLinkApp : Application() {
             settingsDataStore = settingsDataStore,
             feedbackNotifier = feedbackNotifier,
             screenCastEngine = screenCastEngine,
-            logger = connectionLogger
+            logger = connectionLogger,
+            remoteDeviceExecutor = remoteDeviceExecutor
         )
     }
 }

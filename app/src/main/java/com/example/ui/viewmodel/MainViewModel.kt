@@ -16,7 +16,13 @@ import com.example.model.ConnectionLogEntry
 import com.example.model.ConnectionUiState
 import com.example.model.DeviceRole
 import com.example.model.FileCategory
+import com.example.model.FileHashResult
 import com.example.model.InstalledAppInfo
+import com.example.model.OptimizerStorageBreakdown
+import com.example.model.PeerDeviceTelemetry
+import com.example.model.QuickNoteMessage
+import com.example.model.RemoteCommandType
+import com.example.model.RemoteControlLogEntry
 import com.example.model.ScreenQuality
 import com.example.model.ScreenShareState
 import com.example.model.SharedClipboardState
@@ -44,7 +50,7 @@ import java.util.Locale
 
 /**
  * ViewModel principal de CABLELINK RD que expone el estado reactivo único
- * de conexión USB, archivos, juegos/apps, herramientas, actualizaciones automáticas y ajustes.
+ * de conexión USB, archivos, juegos/apps, control remoto, optimizador, herramientas y ajustes.
  */
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -53,6 +59,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val mediaStorage = app.mediaStorageHelper
     private val installedAppsRepo = app.installedAppsRepository
     private val contactsVcfHelper = app.contactsVcfHelper
+    private val deviceOptimizer = app.deviceOptimizerHelper
     private val historyRepo = app.historyRepository
     private val settingsStore = app.settingsDataStore
     private val playUpdateManager = app.playUpdateManager
@@ -63,6 +70,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val screenShareState: StateFlow<ScreenShareState> = usbLinkManager.screenShareState
     val clipboardState: StateFlow<SharedClipboardState> = usbLinkManager.clipboardState
     val speedTestState: StateFlow<SpeedTestResult> = usbLinkManager.speedTestState
+    val peerTelemetry: StateFlow<PeerDeviceTelemetry?> = usbLinkManager.peerTelemetry
+    val remoteControlLogs: StateFlow<List<RemoteControlLogEntry>> = usbLinkManager.remoteControlLogs
+    val quickNotes: StateFlow<List<QuickNoteMessage>> = usbLinkManager.quickNotes
     val appUpdateState: StateFlow<AppUpdateUiState> = playUpdateManager.state
     val connectionLogs: StateFlow<List<ConnectionLogEntry>> = connectionLogger.logsFlow
 
@@ -104,6 +114,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _toolsFeedbackMessage = MutableStateFlow<String?>(null)
     val toolsFeedbackMessage: StateFlow<String?> = _toolsFeedbackMessage.asStateFlow()
+
+    private val _optimizerState = MutableStateFlow(OptimizerStorageBreakdown())
+    val optimizerState: StateFlow<OptimizerStorageBreakdown> = _optimizerState.asStateFlow()
+
+    private val _fileHashResult = MutableStateFlow(FileHashResult())
+    val fileHashResult: StateFlow<FileHashResult> = _fileHashResult.asStateFlow()
 
     private var didRunStartupUpdateCheck = false
 
@@ -520,7 +536,94 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { settingsStore.updateAutoUpdateMode(mode) }
     }
 
+    fun updateAllowRemoteControl(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.updateAllowRemoteControl(enabled) }
+    }
+
     fun resetSettingsDefaults() {
         viewModelScope.launch { settingsStore.resetDefaults() }
     }
+
+    // ---------- CENTRO DE CONTROL REMOTO Y NOTAS USB ----------
+
+    fun sendRemoteCommand(command: RemoteCommandType, argument: String = "") {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!connectionState.value.isDataChannelReady) {
+                _toolsFeedbackMessage.value = "Conecta ambos teléfonos por cable USB para controlar el otro equipo."
+                return@launch
+            }
+            val ok = usbLinkManager.sendRemoteCommand(command, argument)
+            if (!ok) {
+                _toolsFeedbackMessage.value = "No se pudo enviar «${command.label}» por USB."
+            }
+        }
+    }
+
+    fun clearRemoteControlLogs() {
+        usbLinkManager.clearRemoteControlLogs()
+    }
+
+    fun sendQuickNote(text: String) {
+        if (text.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!connectionState.value.isDataChannelReady) {
+                _toolsFeedbackMessage.value = "Conecta ambos teléfonos por cable USB para enviar notas directas."
+                return@launch
+            }
+            val ok = usbLinkManager.sendQuickNote(text)
+            if (!ok) {
+                _toolsFeedbackMessage.value = "No se pudo enviar la nota por el canal USB."
+            }
+        }
+    }
+
+    fun clearQuickNotes() {
+        usbLinkManager.clearQuickNotes()
+    }
+
+    // ---------- OPTIMIZADOR DEL DISPOSITIVO Y VERIFICADOR SHA-256 ----------
+
+    fun refreshOptimizerScan() {
+        viewModelScope.launch {
+            _optimizerState.update { it.copy(isScanning = true) }
+            val lastSpeed = _optimizerState.value.storageWriteMbPerSec
+            val fresh = deviceOptimizer.scanDeviceHealth(lastBenchmarkMbPerSec = lastSpeed)
+            _optimizerState.value = fresh
+        }
+    }
+
+    fun cleanDeviceStorage(includePartials: Boolean, includeLogsAndUpdates: Boolean) {
+        viewModelScope.launch {
+            _optimizerState.update { it.copy(isScanning = true) }
+            val freed = deviceOptimizer.cleanAppCacheAndTemps(includePartials, includeLogsAndUpdates)
+            val fresh = deviceOptimizer.scanDeviceHealth(_optimizerState.value.storageWriteMbPerSec)
+            _optimizerState.value = fresh
+            _toolsFeedbackMessage.value = if (freed > 0L) {
+                "Optimización completada: ${formatBytes(freed)} liberados."
+            } else {
+                "El almacenamiento temporal de la app ya está limpio."
+            }
+            refreshDiagnostics()
+        }
+    }
+
+    fun runStorageBenchmark() {
+        viewModelScope.launch {
+            _optimizerState.update { it.copy(isBenchmarking = true) }
+            val mbPerSec = deviceOptimizer.runStorageWriteBenchmark()
+            val fresh = deviceOptimizer.scanDeviceHealth(lastBenchmarkMbPerSec = mbPerSec)
+            _optimizerState.value = fresh.copy(isBenchmarking = false, storageWriteMbPerSec = mbPerSec)
+        }
+    }
+
+    fun computeFileHash(uri: Uri?) {
+        if (uri == null) return
+        viewModelScope.launch {
+            _fileHashResult.value = FileHashResult(isComputing = true)
+            _fileHashResult.value = deviceOptimizer.computeFileHashes(uri)
+        }
+    }
+
+    fun buildSystemOptimizerIntent(action: String): Intent =
+        deviceOptimizer.buildSystemIntent(action)
 }

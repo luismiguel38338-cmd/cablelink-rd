@@ -464,5 +464,21 @@ fun DualPhonesCableIllustration(
                 cap = StrokeCap.Round
             )
         }
+
+        // Pulso animado de paquetes viajando por el cable cuando el enlace está activo
+        if (isConnected) {
+            val packetX = leftPortX + (rightPortX - leftPortX) * ((pulse - 0.65f) / 0.35f).coerceIn(0f, 1f)
+            val packetY = portBottomY + h * 0.22f
+            drawCircle(
+                color = CyanAccent.copy(alpha = 0.28f),
+                radius = (w * 0.045f).coerceIn(6f, 14f),
+                center = Offset(packetX, packetY)
+            )
+            drawCircle(
+                color = CyanAccent,
+                radius = (w * 0.022f).coerceIn(3f, 7f),
+                center = Offset(packetX, packetY)
+            )
+        }
     }
 }

@@ -41,6 +41,8 @@ import com.example.ui.screens.ConnectedScreen
 import com.example.ui.screens.GamesAndAppsScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.OptimizerScreen
+import com.example.ui.screens.RemoteControlScreen
 import com.example.ui.screens.RoleSelectionScreen
 import com.example.ui.screens.ScreenShareScreen
 import com.example.ui.screens.SendFilesScreen
@@ -57,7 +59,7 @@ import com.example.ui.viewmodel.MainViewModel
 import kotlinx.serialization.Serializable
 
 /**
- * Rutas type-safe de las 11 pantallas de CABLELINK RD.
+ * Rutas type-safe de las 13 pantallas de CABLELINK RD.
  */
 sealed interface Route {
     @Serializable data object Splash : Route
@@ -71,6 +73,8 @@ sealed interface Route {
     @Serializable data object History : Route
     @Serializable data object Settings : Route
     @Serializable data object Tools : Route
+    @Serializable data object RemoteControl : Route
+    @Serializable data object Optimizer : Route
 }
 
 private data class BottomNavTab(
@@ -89,7 +93,7 @@ private val bottomTabs = listOf(
 )
 
 /**
- * Controlador único de navegación para las 11 pantallas.
+ * Controlador único de navegación para las 13 pantallas.
  * Preserva el estado de cada pestaña y la conexión USB global.
  */
 @Composable
@@ -109,6 +113,11 @@ fun CableLinkRoot(viewModel: MainViewModel) {
     val speedTestState by viewModel.speedTestState.collectAsStateWithLifecycle()
     val clipboardState by viewModel.clipboardState.collectAsStateWithLifecycle()
     val smartSyncSummary by viewModel.smartSyncSummary.collectAsStateWithLifecycle()
+    val peerTelemetry by viewModel.peerTelemetry.collectAsStateWithLifecycle()
+    val remoteControlLogs by viewModel.remoteControlLogs.collectAsStateWithLifecycle()
+    val quickNotes by viewModel.quickNotes.collectAsStateWithLifecycle()
+    val optimizerState by viewModel.optimizerState.collectAsStateWithLifecycle()
+    val fileHashResult by viewModel.fileHashResult.collectAsStateWithLifecycle()
     val toolsFeedback by viewModel.toolsFeedbackMessage.collectAsStateWithLifecycle()
     val connectionLogs by viewModel.connectionLogs.collectAsStateWithLifecycle()
 
@@ -207,7 +216,7 @@ fun CableLinkRoot(viewModel: MainViewModel) {
                 navController = navController,
                 startDestination = Route.Splash
             ) {
-                // 1 · BIENVENIDA
+                // 1 · BIENVENIDA ANIMADA
                 composable<Route.Splash> {
                     WelcomeScreen(
                         onFinished = {
@@ -232,6 +241,11 @@ fun CableLinkRoot(viewModel: MainViewModel) {
                             }
                         },
                         onRefreshUsbClick = { viewModel.refreshUsbHardware() },
+                        onOpenRemoteControl = { navController.navigate(Route.RemoteControl) },
+                        onOpenOptimizer = {
+                            viewModel.refreshOptimizerScan()
+                            navController.navigate(Route.Optimizer)
+                        },
                         onOpenTools = {
                             viewModel.refreshDiagnostics()
                             navController.navigate(Route.Tools)
@@ -261,6 +275,11 @@ fun CableLinkRoot(viewModel: MainViewModel) {
                         onNavigateSendFiles = { navController.navigate(Route.SendFiles) },
                         onNavigateGamesAndApps = { navController.navigate(Route.GamesAndApps) },
                         onNavigateScreenShare = { navController.navigate(Route.ScreenShare) },
+                        onNavigateRemoteControl = { navController.navigate(Route.RemoteControl) },
+                        onNavigateOptimizer = {
+                            viewModel.refreshOptimizerScan()
+                            navController.navigate(Route.Optimizer)
+                        },
                         onNavigateTools = {
                             viewModel.refreshDiagnostics()
                             navController.navigate(Route.Tools)
@@ -387,7 +406,13 @@ fun CableLinkRoot(viewModel: MainViewModel) {
                         onUpdateVerifySha256 = viewModel::updateVerifySha256,
                         onUpdateUsbChunkSizeKb = viewModel::updateUsbChunkSizeKb,
                         onUpdateDefaultQuality = viewModel::updateDefaultScreenQuality,
+                        onUpdateAllowRemoteControl = viewModel::updateAllowRemoteControl,
                         onExportConnectionLog = viewModel::buildShareConnectionLogIntent,
+                        onOpenRemoteControl = { navController.navigate(Route.RemoteControl) },
+                        onOpenOptimizer = {
+                            viewModel.refreshOptimizerScan()
+                            navController.navigate(Route.Optimizer)
+                        },
                         onOpenTools = {
                             viewModel.refreshDiagnostics()
                             navController.navigate(Route.Tools)
@@ -397,7 +422,7 @@ fun CableLinkRoot(viewModel: MainViewModel) {
                     )
                 }
 
-                // 11 · HERRAMIENTAS USB
+                // 11 · CENTRO DE HERRAMIENTAS PRO
                 composable<Route.Tools> {
                     ToolsScreen(
                         connectionState = connectionState,
@@ -406,6 +431,9 @@ fun CableLinkRoot(viewModel: MainViewModel) {
                         speedTestState = speedTestState,
                         clipboardState = clipboardState,
                         smartSyncSummary = smartSyncSummary,
+                        quickNotes = quickNotes,
+                        fileHashResult = fileHashResult,
+                        connectionLogs = connectionLogs,
                         feedbackMessage = toolsFeedback,
                         onClearFeedback = viewModel::clearToolsFeedback,
                         onRefreshUsb = viewModel::refreshUsbHardware,
@@ -432,6 +460,48 @@ fun CableLinkRoot(viewModel: MainViewModel) {
                             }
                         },
                         onClearTempFiles = viewModel::clearTempFiles,
+                        onSendQuickNote = viewModel::sendQuickNote,
+                        onClearQuickNotes = viewModel::clearQuickNotes,
+                        onPickFileToHash = viewModel::computeFileHash,
+                        onExportConnectionLog = viewModel::buildShareConnectionLogIntent,
+                        onOpenRemoteControl = { navController.navigate(Route.RemoteControl) },
+                        onOpenOptimizer = {
+                            viewModel.refreshOptimizerScan()
+                            navController.navigate(Route.Optimizer)
+                        },
+                        onBack = { navController.popBackStack() },
+                        onOpenSettings = { navController.navigate(Route.Settings) }
+                    )
+                }
+
+                // 12 · CENTRO DE CONTROL REMOTO
+                composable<Route.RemoteControl> {
+                    RemoteControlScreen(
+                        connectionState = connectionState,
+                        peerTelemetry = peerTelemetry,
+                        controlLogs = remoteControlLogs,
+                        allowRemoteControl = settings.allowRemoteControl,
+                        onToggleAllowRemote = viewModel::updateAllowRemoteControl,
+                        onRefreshUsb = viewModel::refreshUsbHardware,
+                        onSendCommand = viewModel::sendRemoteCommand,
+                        onOpenLiveScreen = { navController.navigate(Route.ScreenShare) },
+                        onClearLogs = viewModel::clearRemoteControlLogs,
+                        onExportLog = viewModel::buildShareConnectionLogIntent,
+                        onBack = { navController.popBackStack() },
+                        onOpenSettings = { navController.navigate(Route.Settings) }
+                    )
+                }
+
+                // 13 · OPTIMIZADOR DEL DISPOSITIVO
+                composable<Route.Optimizer> {
+                    OptimizerScreen(
+                        state = optimizerState,
+                        feedbackMessage = toolsFeedback,
+                        onClearFeedback = viewModel::clearToolsFeedback,
+                        onRefreshScan = viewModel::refreshOptimizerScan,
+                        onCleanStorage = viewModel::cleanDeviceStorage,
+                        onRunBenchmark = viewModel::runStorageBenchmark,
+                        onBuildSystemIntent = viewModel::buildSystemOptimizerIntent,
                         onBack = { navController.popBackStack() },
                         onOpenSettings = { navController.navigate(Route.Settings) }
                     )

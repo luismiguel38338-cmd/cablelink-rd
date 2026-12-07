@@ -24,6 +24,10 @@ import com.example.model.ConnectionUiState
 import com.example.model.DeviceRole
 import com.example.model.FileItemStatus
 import com.example.model.FileTransferProgress
+import com.example.model.PeerDeviceTelemetry
+import com.example.model.QuickNoteMessage
+import com.example.model.RemoteCommandType
+import com.example.model.RemoteControlLogEntry
 import com.example.model.ScreenQuality
 import com.example.model.ScreenShareState
 import com.example.model.SharedClipboardState
@@ -50,6 +54,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -65,7 +73,8 @@ class UsbLinkManager(
     private val settingsDataStore: SettingsDataStore,
     private val feedbackNotifier: FeedbackNotifier,
     val screenCastEngine: ScreenCastEngine,
-    private val logger: ConnectionLogger
+    private val logger: ConnectionLogger,
+    private val remoteDeviceExecutor: RemoteDeviceExecutor
 ) {
     companion object {
         const val ACTION_USB_PERMISSION = "com.lmproduce.cablelink.USB_PERMISSION"
@@ -91,6 +100,15 @@ class UsbLinkManager(
 
     private val _speedTestState = MutableStateFlow(SpeedTestResult())
     val speedTestState: StateFlow<SpeedTestResult> = _speedTestState.asStateFlow()
+
+    private val _peerTelemetry = MutableStateFlow<PeerDeviceTelemetry?>(null)
+    val peerTelemetry: StateFlow<PeerDeviceTelemetry?> = _peerTelemetry.asStateFlow()
+
+    private val _remoteControlLogs = MutableStateFlow<List<RemoteControlLogEntry>>(emptyList())
+    val remoteControlLogs: StateFlow<List<RemoteControlLogEntry>> = _remoteControlLogs.asStateFlow()
+
+    private val _quickNotes = MutableStateFlow<List<QuickNoteMessage>>(emptyList())
+    val quickNotes: StateFlow<List<QuickNoteMessage>> = _quickNotes.asStateFlow()
 
     private var activeTransport: UsbTransport? = null
     private var readerJob: Job? = null
@@ -846,6 +864,92 @@ class UsbLinkManager(
             CableProtocol.PacketType.SPEED_TEST_ACK -> {
                 val ack = CableProtocol.decodeJson<CableProtocol.SpeedTestAckPayload>(packet.payload)
                 speedTestAcks.remove(ack.sequenceId)?.complete(ack)
+            }
+
+            CableProtocol.PacketType.REMOTE_COMMAND -> {
+                val cmdPayload = CableProtocol.decodeJson<CableProtocol.RemoteCommandPayload>(packet.payload)
+                val settings = settingsDataStore.settingsFlow.first()
+                val ack = withContext(Dispatchers.Main) {
+                    remoteDeviceExecutor.execute(cmdPayload, settings.allowRemoteControl)
+                }
+                val peerName = _connectionState.value.peerModel ?: "Otro dispositivo"
+                appendRemoteControlLog(
+                    RemoteControlLogEntry(
+                        id = cmdPayload.commandId,
+                        command = cmdPayload.command,
+                        direction = "RECIBIDO",
+                        peerName = peerName,
+                        timeLabel = currentTimeLabel(),
+                        statusLabel = if (ack.executed) "EJECUTADO" else if (!settings.allowRemoteControl) "BLOQUEADO" else "ERROR",
+                        detail = ack.message
+                    )
+                )
+                activeTransport?.let { transport ->
+                    runCatching {
+                        CableProtocol.writePacket(
+                            transport.outputStream,
+                            CableProtocol.PacketType.REMOTE_COMMAND_ACK,
+                            CableProtocol.encodeJson(ack)
+                        )
+                    }
+                }
+            }
+
+            CableProtocol.PacketType.REMOTE_COMMAND_ACK -> {
+                val ack = CableProtocol.decodeJson<CableProtocol.RemoteCommandAckPayload>(packet.payload)
+                ack.telemetry?.let { t ->
+                    _peerTelemetry.value = PeerDeviceTelemetry(
+                        deviceModel = t.deviceModel,
+                        batteryPercent = t.batteryPercent,
+                        isCharging = t.isCharging,
+                        batteryTempC = t.batteryTempC,
+                        freeStorageBytes = t.freeStorageBytes,
+                        totalStorageBytes = t.totalStorageBytes,
+                        mediaVolumePercent = t.mediaVolumePercent,
+                        torchOn = t.torchOn,
+                        updatedAtMillis = t.updatedAtMillis
+                    )
+                }
+                _remoteControlLogs.update { list ->
+                    list.map { entry ->
+                        if (entry.id == ack.commandId) {
+                            entry.copy(
+                                statusLabel = if (ack.executed) "EJECUTADO" else "ERROR",
+                                detail = ack.message
+                            )
+                        } else entry
+                    }
+                }
+                logger.record("CONTROL", "Confirmación ACK (${ack.command.label}): ${ack.message}")
+            }
+
+            CableProtocol.PacketType.REMOTE_TELEMETRY -> {
+                val t = CableProtocol.decodeJson<CableProtocol.RemoteTelemetryPayload>(packet.payload)
+                _peerTelemetry.value = PeerDeviceTelemetry(
+                    deviceModel = t.deviceModel,
+                    batteryPercent = t.batteryPercent,
+                    isCharging = t.isCharging,
+                    batteryTempC = t.batteryTempC,
+                    freeStorageBytes = t.freeStorageBytes,
+                    totalStorageBytes = t.totalStorageBytes,
+                    mediaVolumePercent = t.mediaVolumePercent,
+                    torchOn = t.torchOn,
+                    updatedAtMillis = t.updatedAtMillis
+                )
+            }
+
+            CableProtocol.PacketType.QUICK_NOTE -> {
+                val note = CableProtocol.decodeJson<CableProtocol.QuickNotePayload>(packet.payload)
+                _quickNotes.update { list ->
+                    (list + QuickNoteMessage(
+                        id = note.id,
+                        text = note.text,
+                        fromLocal = false,
+                        senderName = note.senderModel.ifBlank { _connectionState.value.peerModel ?: "Otro teléfono" },
+                        timeLabel = currentTimeLabel()
+                    )).takeLast(60)
+                }
+                logger.record("NOTAS", "Nota rápida recibida por USB (${note.text.length} caracteres)")
             }
         }
     }
@@ -1740,4 +1844,108 @@ class UsbLinkManager(
         } ?: 0L
         return freed + cacheFreed
     }
+
+    /**
+     * Envía un comando real y auditable al otro teléfono conectado por USB y registra el ACK.
+     */
+    suspend fun sendRemoteCommand(
+        command: RemoteCommandType,
+        argument: String = ""
+    ): Boolean {
+        val transport = activeTransport ?: return false
+        val commandId = UUID.randomUUID().toString().take(8)
+        val peerName = _connectionState.value.peerModel ?: "Otro dispositivo"
+        val payload = CableProtocol.RemoteCommandPayload(
+            commandId = commandId,
+            command = command,
+            argument = argument,
+            sentAtMillis = System.currentTimeMillis()
+        )
+        appendRemoteControlLog(
+            RemoteControlLogEntry(
+                id = commandId,
+                command = command,
+                direction = "ENVIADO",
+                peerName = peerName,
+                timeLabel = currentTimeLabel(),
+                statusLabel = "PENDIENTE",
+                detail = if (argument.isNotBlank()) "Argumento: $argument" else "Esperando confirmación del dispositivo..."
+            )
+        )
+        val ok = runCatching {
+            CableProtocol.writePacket(
+                transport.outputStream,
+                CableProtocol.PacketType.REMOTE_COMMAND,
+                CableProtocol.encodeJson(payload)
+            )
+            true
+        }.getOrDefault(false)
+
+        if (!ok) {
+            _remoteControlLogs.update { list ->
+                list.map {
+                    if (it.id == commandId) it.copy(statusLabel = "ERROR", detail = "No se pudo escribir en el canal USB.")
+                    else it
+                }
+            }
+        }
+        logger.record("CONTROL", "Comando enviado [${command.label}] id=$commandId ok=$ok")
+        return ok
+    }
+
+    /**
+     * Envía una nota o mensaje rápido por el enlace USB directo (sin internet).
+     */
+    suspend fun sendQuickNote(text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        val transport = activeTransport ?: return false
+        val id = UUID.randomUUID().toString().take(8)
+        val localModel = _connectionState.value.localModel
+        val payload = CableProtocol.QuickNotePayload(
+            id = id,
+            text = clean,
+            senderModel = localModel,
+            sentAtMillis = System.currentTimeMillis()
+        )
+        val ok = runCatching {
+            CableProtocol.writePacket(
+                transport.outputStream,
+                CableProtocol.PacketType.QUICK_NOTE,
+                CableProtocol.encodeJson(payload)
+            )
+            true
+        }.getOrDefault(false)
+
+        if (ok) {
+            _quickNotes.update { list ->
+                (list + QuickNoteMessage(
+                    id = id,
+                    text = clean,
+                    fromLocal = true,
+                    senderName = localModel,
+                    timeLabel = currentTimeLabel()
+                )).takeLast(60)
+            }
+            logger.record("NOTAS", "Nota rápida enviada por USB (${clean.length} caracteres)")
+        }
+        return ok
+    }
+
+    fun clearRemoteControlLogs() {
+        _remoteControlLogs.value = emptyList()
+    }
+
+    fun clearQuickNotes() {
+        _quickNotes.value = emptyList()
+    }
+
+    private fun appendRemoteControlLog(entry: RemoteControlLogEntry) {
+        _remoteControlLogs.update { list ->
+            (listOf(entry) + list).take(80)
+        }
+    }
+
+    private fun currentTimeLabel(): String =
+        SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
 }

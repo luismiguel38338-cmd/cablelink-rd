@@ -47,7 +47,11 @@ object CableProtocol {
         SYNC_INDEX_REQUEST(12),
         SYNC_INDEX_RESPONSE(13),
         SPEED_TEST_DATA(14),
-        SPEED_TEST_ACK(15);
+        SPEED_TEST_ACK(15),
+        REMOTE_COMMAND(16),
+        REMOTE_COMMAND_ACK(17),
+        REMOTE_TELEMETRY(18),
+        QUICK_NOTE(19);
 
         companion object {
             fun fromCode(code: Byte): PacketType? = entries.firstOrNull { it.code == code }
@@ -134,6 +138,44 @@ object CableProtocol {
     data class SpeedTestAckPayload(
         val sequenceId: Int,
         val bytesReceived: Int
+    )
+
+    @Serializable
+    data class RemoteCommandPayload(
+        val commandId: String,
+        val command: com.example.model.RemoteCommandType,
+        val argument: String = "",
+        val sentAtMillis: Long
+    )
+
+    @Serializable
+    data class RemoteTelemetryPayload(
+        val deviceModel: String,
+        val batteryPercent: Int,
+        val isCharging: Boolean,
+        val batteryTempC: Float,
+        val freeStorageBytes: Long,
+        val totalStorageBytes: Long,
+        val mediaVolumePercent: Int,
+        val torchOn: Boolean,
+        val updatedAtMillis: Long
+    )
+
+    @Serializable
+    data class RemoteCommandAckPayload(
+        val commandId: String,
+        val command: com.example.model.RemoteCommandType,
+        val executed: Boolean,
+        val message: String,
+        val telemetry: RemoteTelemetryPayload? = null
+    )
+
+    @Serializable
+    data class QuickNotePayload(
+        val id: String,
+        val text: String,
+        val senderModel: String,
+        val sentAtMillis: Long
     )
 
     data class Packet(

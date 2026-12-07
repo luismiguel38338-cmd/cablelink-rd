@@ -3,6 +3,10 @@ package com.example
 import android.content.Context
 import android.content.Intent
 import android.hardware.usb.UsbManager
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.CableLinkDatabase
@@ -140,17 +144,72 @@ class ExampleRobolectricTest {
         assertEquals(UsbHardwareStatus.DISCONNECTED, state.hardwareStatus)
     }
 
+    @Test
+    fun `settings datastore persists remote control privacy flag`() = runTest {
+        val store = SettingsDataStore(context)
+        assertTrue(store.settingsFlow.first().allowRemoteControl)
+        store.updateAllowRemoteControl(false)
+        assertFalse(store.settingsFlow.first().allowRemoteControl)
+        store.resetDefaults()
+        assertTrue(store.settingsFlow.first().allowRemoteControl)
+    }
+
+    @Test
+    fun `remote device executor blocks commands when privacy toggle is disabled and records logs`() {
+        val logger = ConnectionLogger(context)
+        logger.clear()
+        val executor = com.example.usb.RemoteDeviceExecutor(context, logger)
+        val payload = com.example.usb.CableProtocol.RemoteCommandPayload(
+            commandId = "c1",
+            command = com.example.model.RemoteCommandType.VOLUME_UP,
+            argument = "",
+            sentAtMillis = 100L
+        )
+        val blockedAck = executor.execute(payload, allowRemoteControl = false)
+        assertFalse(blockedAck.executed)
+        assertTrue(blockedAck.message.contains("desactivado"))
+
+        val telemetryAck = executor.execute(
+            payload.copy(command = com.example.model.RemoteCommandType.REQUEST_DEVICE_TELEMETRY),
+            allowRemoteControl = true
+        )
+        assertTrue(telemetryAck.executed)
+        assertNotNull(telemetryAck.telemetry)
+    }
+
+    @Test
+    fun `device optimizer helper cleans cache and computes SHA256 and MD5`() = runTest {
+        val helper = com.example.media.DeviceOptimizerHelper(context)
+        val dummyFile = java.io.File(context.cacheDir, "temp_test.bin")
+        dummyFile.writeBytes(ByteArray(4096) { 7 })
+
+        val healthBefore = helper.scanDeviceHealth()
+        assertTrue(healthBefore.appCacheBytes >= 4096L)
+
+        val freed = helper.cleanAppCacheAndTemps(includePartials = true, includeLogsAndUpdates = false)
+        assertTrue(freed >= 4096L)
+
+        val hashFile = java.io.File(context.filesDir, "verify_sample.txt")
+        hashFile.writeText("abc", Charsets.UTF_8)
+        val hashes = helper.computeFileHashes(android.net.Uri.fromFile(hashFile))
+        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", hashes.sha256)
+        assertEquals("900150983cd24fb0d6963f7d28e17f72", hashes.md5)
+    }
+
     @get:org.junit.Rule
     val composeRule = androidx.compose.ui.test.junit4.createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun `main activity launches and renders splash and home without crashing`() {
+    fun `main activity launches and renders animated splash and home quick tiles`() {
         composeRule.mainClock.autoAdvance = false
         composeRule.mainClock.advanceTimeBy(100L)
-        composeRule.onNode(androidx.compose.ui.test.hasText("CABLELINK RD")).assertExists()
+        composeRule.onNode(hasText("CABLELINK RD")).assertExists()
 
-        // Avanzar pasando la animación de bienvenida (~1.1 s) hasta Inicio
-        composeRule.mainClock.advanceTimeBy(1500L)
-        composeRule.onNode(androidx.compose.ui.test.hasText("EMPEZAR")).assertExists()
+        // Avanzar pasando la animación de bienvenida (~1.25 s) hasta Inicio
+        composeRule.mainClock.advanceTimeBy(1600L)
+        composeRule.onNode(hasText("EMPEZAR")).assertExists()
+        composeRule.onNode(hasTestTag("home_remote_control_card")).assertExists()
+        composeRule.onNode(hasTestTag("home_optimizer_card")).assertExists()
+        composeRule.onNode(hasTestTag("home_tools_card")).assertExists()
     }
 }

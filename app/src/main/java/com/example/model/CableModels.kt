@@ -209,7 +209,8 @@ data class AppSettings(
     val autoCheckUpdates: Boolean = true,
     val wifiOnlyUpdates: Boolean = false,
     val autoUpdateMode: AutoUpdateMode = AutoUpdateMode.FLEXIBLE,
-    val lastUpdateCheckMillis: Long = 0L
+    val lastUpdateCheckMillis: Long = 0L,
+    val allowRemoteControl: Boolean = true
 )
 
 /**
@@ -278,6 +279,107 @@ data class ConnectionLogEntry(
     val timeLabel: String,
     val category: String,
     val message: String
+)
+
+/**
+ * Comandos soportados por el Centro de Control Remoto entre dos dispositivos USB.
+ */
+@Serializable
+enum class RemoteCommandType(val label: String) {
+    VOLUME_UP("Subir volumen"),
+    VOLUME_DOWN("Bajar volumen"),
+    VOLUME_MUTE("Silenciar / Sonido"),
+    MEDIA_PLAY_PAUSE("Reproducir / Pausar"),
+    MEDIA_NEXT("Siguiente pista"),
+    MEDIA_PREVIOUS("Pista anterior"),
+    TOGGLE_TORCH("Linterna remota"),
+    RING_FIND_PHONE("Hacer sonar teléfono"),
+    STOP_RING("Detener timbre"),
+    VIBRATE_PULSE("Pulso de vibración"),
+    REQUEST_DEVICE_TELEMETRY("Actualizar estado del equipo"),
+    OPEN_URL("Abrir enlace en navegador"),
+    OPEN_SYSTEM_DISPLAY_SETTINGS("Abrir ajustes de pantalla")
+}
+
+/**
+ * Registro auditable de cada acción ejecutada en el Centro de Control Remoto.
+ */
+data class RemoteControlLogEntry(
+    val id: String,
+    val command: RemoteCommandType,
+    val direction: String, // "ENVIADO" o "RECIBIDO"
+    val peerName: String,
+    val timeLabel: String,
+    val statusLabel: String, // "PENDIENTE", "EJECUTADO", "RECHAZADO", "ERROR"
+    val detail: String
+)
+
+/**
+ * Telemetría en vivo reportada por el otro teléfono conectado por USB.
+ */
+data class PeerDeviceTelemetry(
+    val deviceModel: String = "",
+    val batteryPercent: Int = 0,
+    val isCharging: Boolean = false,
+    val batteryTempC: Float = 0f,
+    val freeStorageBytes: Long = 0L,
+    val totalStorageBytes: Long = 0L,
+    val mediaVolumePercent: Int = 0,
+    val torchOn: Boolean = false,
+    val updatedAtMillis: Long = 0L
+)
+
+/**
+ * Nota o mensaje rápido enviado directamente por cable USB sin internet.
+ */
+data class QuickNoteMessage(
+    val id: String,
+    val text: String,
+    val fromLocal: Boolean,
+    val senderName: String,
+    val timeLabel: String
+)
+
+/**
+ * Diagnóstico real para el Optimizador del Dispositivo (almacenamiento, RAM, batería, caché).
+ */
+data class OptimizerStorageBreakdown(
+    val internalFreeBytes: Long = 0L,
+    val internalTotalBytes: Long = 0L,
+    val ramAvailableBytes: Long = 0L,
+    val ramTotalBytes: Long = 0L,
+    val isLowRam: Boolean = false,
+    val batteryPercent: Int = 0,
+    val batteryTempC: Float = 0f,
+    val isCharging: Boolean = false,
+    val batteryHealthLabel: String = "Óptima",
+    val appCacheBytes: Long = 0L,
+    val partialTransfersBytes: Long = 0L,
+    val logsAndUpdatesBytes: Long = 0L,
+    val receivedCableLinkFilesCount: Int = 0,
+    val receivedCableLinkBytes: Long = 0L,
+    val duplicateFilesCount: Int = 0,
+    val largeFilesCount: Int = 0,
+    val storageWriteMbPerSec: Double = 0.0,
+    val isScanning: Boolean = false,
+    val isBenchmarking: Boolean = false
+) {
+    val totalCleanableBytes: Long
+        get() = appCacheBytes + partialTransfersBytes + logsAndUpdatesBytes
+
+    val internalUsedBytes: Long
+        get() = (internalTotalBytes - internalFreeBytes).coerceAtLeast(0L)
+}
+
+/**
+ * Resultado real de verificación SHA-256 y MD5 para cualquier archivo elegido.
+ */
+data class FileHashResult(
+    val fileName: String = "",
+    val sizeBytes: Long = 0L,
+    val sha256: String = "",
+    val md5: String = "",
+    val isComputing: Boolean = false
 )
 
 /**

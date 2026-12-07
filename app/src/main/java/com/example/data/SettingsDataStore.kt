@@ -36,6 +36,7 @@ class SettingsDataStore(private val context: Context) {
         val WIFI_ONLY_UPDATES = booleanPreferencesKey("wifi_only_updates")
         val AUTO_UPDATE_MODE = stringPreferencesKey("auto_update_mode")
         val LAST_UPDATE_CHECK_MILLIS = longPreferencesKey("last_update_check_millis")
+        val ALLOW_REMOTE_CONTROL = booleanPreferencesKey("allow_remote_control")
     }
 
     val settingsFlow: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
@@ -61,7 +62,8 @@ class SettingsDataStore(private val context: Context) {
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             wifiOnlyUpdates = prefs[Keys.WIFI_ONLY_UPDATES] ?: false,
             autoUpdateMode = updateMode,
-            lastUpdateCheckMillis = prefs[Keys.LAST_UPDATE_CHECK_MILLIS] ?: 0L
+            lastUpdateCheckMillis = prefs[Keys.LAST_UPDATE_CHECK_MILLIS] ?: 0L,
+            allowRemoteControl = prefs[Keys.ALLOW_REMOTE_CONTROL] ?: true
         )
     }
 
@@ -124,6 +126,10 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun updateLastUpdateCheckMillis(timestamp: Long) {
         context.settingsDataStore.edit { it[Keys.LAST_UPDATE_CHECK_MILLIS] = timestamp }
+    }
+
+    suspend fun updateAllowRemoteControl(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.ALLOW_REMOTE_CONTROL] = enabled }
     }
 
     suspend fun resetDefaults() {
