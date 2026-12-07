@@ -1,0 +1,6 @@
+{
+  "name": "CABLELINK RD",
+  "description": "Transfiere archivos, juegos, apps y comparte pantalla en vivo por cable USB directo entre dos teléfonos Android, sin internet y sin WiFi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

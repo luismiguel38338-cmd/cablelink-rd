@@ -1,0 +1,28 @@
+<resources>
+    <string name="app_name">CABLELINK RD</string>
+    <string name="brand_name">LM Produce</string>
+    <string name="splash_tagline">Tu puente directo entre teléfonos</string>
+    <string name="home_headline">Pasa todo por cable</string>
+    <string name="home_subtitle">Sin internet · Sin WiFi · Directo entre teléfonos</string>
+    <string name="home_cta_start">EMPEZAR</string>
+    <string name="usb_connected">Cable conectado</string>
+    <string name="usb_disconnected">Sin cable</string>
+    <string name="usb_waiting_permission">Cable detectado · Permiso pendiente</string>
+    <string name="nav_home">Inicio</string>
+    <string name="nav_send">Enviar</string>
+    <string name="nav_screen">Pantalla</string>
+    <string name="nav_history">Historial</string>
+    <string name="role_title">¿Qué hará este teléfono?</string>
+    <string name="role_subtitle">Elige el rol para iniciar la transferencia</string>
+    <string name="role_send_title">ESTE TELÉFONO ENVÍA</string>
+    <string name="role_send_desc">Archivos, juegos y pantalla</string>
+    <string name="role_receive_title">ESTE TELÉFONO RECIBE</string>
+    <string name="role_receive_desc">Todo llega a este teléfono</string>
+    <string name="role_note">El otro teléfono debe elegir la opción contraria</string>
+    <string name="notif_channel_transfer">Transferencias por cable USB</string>
+    <string name="notif_channel_screen">Compartir pantalla por USB</string>
+    <string name="notif_action_pause">Pausar</string>
+    <string name="notif_action_resume">Reanudar</string>
+    <string name="notif_action_cancel">Cancelar</string>
+    <string name="notif_action_stop">Detener</string>
+</resources>

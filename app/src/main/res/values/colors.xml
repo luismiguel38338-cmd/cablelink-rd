@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="navy_deep">#FF071124</color>
+    <color name="navy_surface">#FF0D1B38</color>
+    <color name="electric_blue">#FF1E6BFF</color>
+    <color name="cyan_accent">#FF00E5FF</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>

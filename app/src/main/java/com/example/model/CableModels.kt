@@ -1,0 +1,220 @@
+package com.example.model
+
+import kotlinx.serialization.Serializable
+
+/**
+ * Rol operativo de cada teléfono durante una sesión USB.
+ */
+@Serializable
+enum class DeviceRole {
+    NONE,
+    SENDER,
+    RECEIVER
+}
+
+/**
+ * Estado físico y de enlace real del cable USB en el dispositivo.
+ */
+enum class UsbHardwareStatus {
+    DISCONNECTED,
+    CABLE_DETECTED_WAITING_MODE,
+    PERMISSION_REQUIRED,
+    CONNECTING_AOA,
+    CONNECTED_HOST,
+    CONNECTED_ACCESSORY,
+    UNSUPPORTED_OR_CHARGE_ONLY
+}
+
+/**
+ * Estado completo de la conexión entre ambos teléfonos.
+ */
+data class ConnectionUiState(
+    val hardwareStatus: UsbHardwareStatus = UsbHardwareStatus.DISCONNECTED,
+    val localModel: String = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim(),
+    val localRole: DeviceRole = DeviceRole.NONE,
+    val peerModel: String? = null,
+    val peerRole: DeviceRole = DeviceRole.NONE,
+    val roleConflict: Boolean = false,
+    val diagnosticMessage: String? = null,
+    val activeUsbModeLabel: String = "Sin cable",
+    val usbPermissionPending: Boolean = false
+) {
+    val isCablePhysicallyConnected: Boolean
+        get() = hardwareStatus != UsbHardwareStatus.DISCONNECTED
+
+    val isDataChannelReady: Boolean
+        get() = hardwareStatus == UsbHardwareStatus.CONNECTED_HOST ||
+            hardwareStatus == UsbHardwareStatus.CONNECTED_ACCESSORY
+
+    val isBothPhonesReady: Boolean
+        get() = isDataChannelReady &&
+            peerModel != null &&
+            localRole != DeviceRole.NONE &&
+            peerRole != DeviceRole.NONE &&
+            !roleConflict
+}
+
+/**
+ * Categorías de archivos visibles en la pantalla Enviar Archivos.
+ */
+enum class FileCategory(val label: String) {
+    FOTOS("Fotos"),
+    VIDEOS("Videos"),
+    MUSICA("Música"),
+    DOCUMENTOS("Documentos"),
+    CARPETAS("Carpetas")
+}
+
+/**
+ * Elemento seleccionado por el usuario para transferir por USB.
+ */
+data class TransferCandidate(
+    val id: String,
+    val name: String,
+    val uriString: String,
+    val sizeBytes: Long,
+    val category: FileCategory,
+    val mimeType: String = "application/octet-stream",
+    val relativeSubPath: String = "",
+    val isApk: Boolean = false,
+    val packageName: String? = null,
+    val hasSplitApks: Boolean = false,
+    val splitPaths: List<String> = emptyList(),
+    val selected: Boolean = true
+)
+
+/**
+ * Aplicación o juego instalado detectado mediante consultas de lanzador.
+ */
+data class InstalledAppInfo(
+    val packageName: String,
+    val appName: String,
+    val versionName: String,
+    val sourceDir: String,
+    val splitSourceDirs: List<String>,
+    val totalSizeBytes: Long,
+    val hasSplitApks: Boolean,
+    val isGame: Boolean,
+    val selected: Boolean = false
+)
+
+/**
+ * Estado de transferencia individual por archivo.
+ */
+enum class FileItemStatus(val label: String) {
+    PENDING("En cola"),
+    TRANSFERRING("Enviando"),
+    PAUSED("Pausado"),
+    VERIFIED("Verificado"),
+    ERROR("Error")
+}
+
+data class FileTransferProgress(
+    val id: String,
+    val name: String,
+    val categoryLabel: String,
+    val totalBytes: Long,
+    val transferredBytes: Long = 0L,
+    val checksumSha256: String = "",
+    val checksumVerified: Boolean = false,
+    val savedDisplayPath: String? = null,
+    val isApk: Boolean = false,
+    val status: FileItemStatus = FileItemStatus.PENDING
+) {
+    val progressFraction: Float
+        get() = if (totalBytes <= 0L) 0f else (transferredBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+}
+
+/**
+ * Estado agregado de una transferencia activa o recién finalizada.
+ */
+data class TransferSessionState(
+    val isActive: Boolean = false,
+    val isReceiving: Boolean = false,
+    val isPaused: Boolean = false,
+    val isCompleted: Boolean = false,
+    val isCancelled: Boolean = false,
+    val cableInterrupted: Boolean = false,
+    val speedBytesPerSec: Long = 0L,
+    val etaSeconds: Long = 0L,
+    val items: List<FileTransferProgress> = emptyList(),
+    val errorMessage: String? = null
+) {
+    val totalBytes: Long
+        get() = items.sumOf { it.totalBytes }
+
+    val transferredBytes: Long
+        get() = items.sumOf { it.transferredBytes }
+
+    val overallFraction: Float
+        get() = if (totalBytes <= 0L) 0f else (transferredBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+
+    val percentInt: Int
+        get() = (overallFraction * 100f).toInt().coerceIn(0, 100)
+}
+
+/**
+ * Calidad seleccionable para compartir pantalla en vivo por USB.
+ */
+enum class ScreenQuality(
+    val label: String,
+    val width: Int,
+    val height: Int,
+    val bitrateBps: Int,
+    val fps: Int
+) {
+    FLUIDA("Fluida (720p)", 720, 1280, 2_500_000, 30),
+    HD("Calidad HD (1080p)", 1080, 1920, 5_000_000, 60)
+}
+
+/**
+ * Estado en tiempo real de la pantalla compartida.
+ */
+data class ScreenShareState(
+    val isSharingLocalScreen: Boolean = false,
+    val isViewingRemoteScreen: Boolean = false,
+    val quality: ScreenQuality = ScreenQuality.HD,
+    val isFullscreen: Boolean = false,
+    val elapsedSeconds: Long = 0L,
+    val currentFps: Int = 0,
+    val peerDeviceName: String = "",
+    val hardwareCodecSupported: Boolean = true,
+    val statusNotice: String? = null
+)
+
+/**
+ * Preferencias persistentes del usuario.
+ */
+data class AppSettings(
+    val destinationFolderName: String = "CableLink",
+    val defaultScreenQuality: ScreenQuality = ScreenQuality.HD,
+    val keepScreenOn: Boolean = true,
+    val soundOnComplete: Boolean = true,
+    val vibrateOnComplete: Boolean = false
+)
+
+/**
+ * Formatea bytes en texto legible (MB, GB, KB) en español.
+ */
+fun formatBytes(bytes: Long): String {
+    if (bytes <= 0L) return "0 MB"
+    val kb = 1024.0
+    val mb = kb * 1024.0
+    val gb = mb * 1024.0
+    return when {
+        bytes >= gb -> String.format(java.util.Locale.US, "%.2f GB", bytes / gb)
+        bytes >= mb -> String.format(java.util.Locale.US, "%.1f MB", bytes / mb)
+        bytes >= kb -> String.format(java.util.Locale.US, "%.0f KB", bytes / kb)
+        else -> "$bytes B"
+    }
+}
+
+/**
+ * Formatea duración restante en minutos y segundos.
+ */
+fun formatEta(seconds: Long): String {
+    if (seconds <= 0L) return "Calculando..."
+    val mins = seconds / 60
+    val secs = seconds % 60
+    return if (mins > 0) "$mins min $secs s" else "$secs s"
+}

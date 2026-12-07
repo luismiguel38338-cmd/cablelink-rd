@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path name="cablelink_external_files" path="." />
+    <files-path name="cablelink_internal_files" path="." />
+    <cache-path name="cablelink_cache" path="." />
+    <external-path name="cablelink_downloads" path="Download/CableLink/" />
+</paths>

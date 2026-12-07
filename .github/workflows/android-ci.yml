@@ -1,0 +1,39 @@
+name: Android CI — CABLELINK RD
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Caché de Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Permisos de gradlew
+        run: chmod +x ./gradlew
+
+      - name: Compilar APK Debug
+        run: ./gradlew assembleDebug
+
+      - name: Ejecutar pruebas unitarias
+        run: ./gradlew testDebugUnitTest
+
+      - name: Subir artefacto APK Debug
+        uses: actions/upload-artifact@v4
+        with:
+          name: cablelink-rd-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
