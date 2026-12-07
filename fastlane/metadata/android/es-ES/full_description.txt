@@ -1,0 +1,14 @@
+CABLELINK RD es tu puente directo entre dos teléfonos Android por cable USB, sin internet y sin WiFi.
+
+¿Qué puedes hacer con CABLELINK RD?
+
+• Pasar archivos a la velocidad del cable: fotos, videos, música, documentos y carpetas completas con verificación SHA-256 archivo por archivo y reanudación automática si el cable se desconecta. Todo se guarda organizado en la carpeta CableLink de tu teléfono.
+• Pasar juegos y aplicaciones instaladas: lista tus apps y juegos con su icono y tamaño real, extrae el APK (y detecta si usa APK divididos) y lo envía listo para abrir con el sistema en el otro teléfono.
+• Compartir pantalla en vivo por USB: transmite la pantalla en tiempo real usando MediaProjection y video H.264 con calidad seleccionable (HD 1080p o Fluida 720p) y modo pantalla completa.
+• Funciona sin conexión a internet: ideal cuando no tienes WiFi, datos móviles o necesitas mover gigabytes rápidamente por cable USB-C a USB-C o adaptador OTG.
+• Control total en segundo plano: servicio en primer plano con notificación para pausar, reanudar o cancelar transferencias largas incluso con la pantalla apagada.
+
+Privacidad y permisos mínimos:
+Utiliza Android Photo Picker y Storage Access Framework sin solicitar acceso amplio a toda tu galería ni a todo el almacenamiento del dispositivo.
+
+Desarrollado por LM Produce.
