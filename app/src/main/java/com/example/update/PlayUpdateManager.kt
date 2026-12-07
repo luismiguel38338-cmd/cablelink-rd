@@ -6,6 +6,9 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.IntentSenderRequest
 import com.example.BuildConfig
@@ -16,13 +19,18 @@ import com.google.android.play.core.install.InstallStateUpdatedListener
 import com.google.android.play.core.install.model.AppUpdateType
 import com.google.android.play.core.install.model.InstallStatus
 import com.google.android.play.core.install.model.UpdateAvailability
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -38,6 +46,7 @@ data class AppUpdateUiState(
     val latestVersionName: String? = null,
     val releaseNotes: String? = null,
     val releaseHtmlUrl: String? = null,
+    val apkDownloadUrl: String? = null,
     val isDownloading: Boolean = false,
     val downloadProgressPercent: Int = 0,
     val readyToCompleteInstall: Boolean = false,
@@ -86,6 +95,9 @@ class PlayUpdateManager(private val context: Context) {
     }
 
     private val appUpdateManager = AppUpdateManagerFactory.create(context)
+
+    // Ámbito propio para la descarga directa del APK de GitHub Releases.
+    private val updateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     private val _state = MutableStateFlow(AppUpdateUiState())
     val state: StateFlow<AppUpdateUiState> = _state.asStateFlow()
@@ -270,6 +282,7 @@ class PlayUpdateManager(private val context: Context) {
                             latestVersionName = releaseCheck.tagName,
                             releaseNotes = releaseCheck.notes.ifBlank { "Mejoras de estabilidad USB y rendimiento." },
                             releaseHtmlUrl = releaseCheck.htmlUrl,
+                            apkDownloadUrl = releaseCheck.apkUrl,
                             lastCheckedMillis = now,
                             statusMessage = "Nueva versión ${releaseCheck.tagName} disponible."
                         )
@@ -305,7 +318,8 @@ class PlayUpdateManager(private val context: Context) {
     private data class GitHubReleaseMeta(
         val tagName: String,
         val notes: String,
-        val htmlUrl: String
+        val htmlUrl: String,
+        val apkUrl: String?
     )
 
     private suspend fun fetchLatestGitHubReleaseMetadata(): GitHubReleaseMeta? =
@@ -328,7 +342,20 @@ class PlayUpdateManager(private val context: Context) {
                 val tag = json.optString("tag_name").ifBlank { json.optString("name") }
                 val notes = json.optString("body").take(260).trim()
                 val htmlUrl = json.optString("html_url").ifBlank { PLAY_STORE_URL }
-                if (tag.isBlank()) null else GitHubReleaseMeta(tag, notes, htmlUrl)
+                // Busca el APK adjunto a la publicación para poder descargarlo e instalarlo
+                // directamente desde la app (actualización sin pasar por el navegador).
+                var apkUrl: String? = null
+                val assets = json.optJSONArray("assets")
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val asset = assets.optJSONObject(i) ?: continue
+                        if (asset.optString("name").endsWith(".apk", ignoreCase = true)) {
+                            apkUrl = asset.optString("browser_download_url").ifBlank { null }
+                            break
+                        }
+                    }
+                }
+                if (tag.isBlank()) null else GitHubReleaseMeta(tag, notes, htmlUrl, apkUrl)
             }.getOrNull()
         }
 
@@ -354,6 +381,13 @@ class PlayUpdateManager(private val context: Context) {
                 if (started) return
             }
         }
+        // Actualización detectada en GitHub Releases con APK adjunto: se descarga y se
+        // instala desde la propia app, sin abrir el navegador ni buscar archivos a mano.
+        val apkUrl = _state.value.apkDownloadUrl
+        if (!apkUrl.isNullOrBlank()) {
+            downloadAndInstallFromGitHub(apkUrl)
+            return
+        }
         // Si la actualización viene detectada por metadatos o tienda externa, abrir página oficial en navegador/Play Store
         val targetUrl = _state.value.releaseHtmlUrl ?: PLAY_STORE_URL
         runCatching {
@@ -361,6 +395,90 @@ class PlayUpdateManager(private val context: Context) {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
+        }
+    }
+
+    /**
+     * Descarga el APK de la última versión publicada en GitHub Releases y abre el
+     * instalador del sistema encima de la versión instalada (sin desinstalar nada).
+     * Android exige que el usuario confirme la instalación con un toque.
+     */
+    private fun downloadAndInstallFromGitHub(apkUrl: String) {
+        // Android 8+: hace falta el permiso de «instalar apps desconocidas» para esta app.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !context.packageManager.canRequestPackageInstalls()
+        ) {
+            _state.update {
+                it.copy(statusMessage = "Permite «Instalar apps desconocidas» para CableLink RD y vuelve a tocar ACTUALIZAR.")
+            }
+            runCatching {
+                val intent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                context.startActivity(intent)
+            }
+            return
+        }
+        updateScope.launch {
+            _state.update {
+                it.copy(isDownloading = true, downloadProgressPercent = 0, statusMessage = "Descargando la nueva versión...")
+            }
+            val apkFile = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+                    val file = File(dir, "cablelink-update.apk")
+                    val conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+                        instanceFollowRedirects = true
+                        connectTimeout = 15000
+                        readTimeout = 30000
+                        setRequestProperty("User-Agent", "CableLinkRD-Android")
+                    }
+                    if (conn.responseCode !in 200..299) {
+                        conn.disconnect()
+                        return@runCatching null
+                    }
+                    val total = conn.contentLengthLong
+                    var downloaded = 0L
+                    conn.inputStream.use { input ->
+                        FileOutputStream(file).use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                                if (total > 0) {
+                                    val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                                    _state.update { st -> st.copy(downloadProgressPercent = pct) }
+                                }
+                            }
+                        }
+                    }
+                    conn.disconnect()
+                    if (file.length() > 0) file else null
+                }.getOrNull()
+            }
+            if (apkFile == null) {
+                _state.update {
+                    it.copy(isDownloading = false, statusMessage = "No se pudo descargar la actualización. Revisa tu conexión e inténtalo de nuevo.")
+                }
+                return@launch
+            }
+            _state.update {
+                it.copy(isDownloading = false, downloadProgressPercent = 100, statusMessage = "Abriendo el instalador...")
+            }
+            runCatching {
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(intent)
+            }.onFailure {
+                _state.update { st -> st.copy(statusMessage = "No se pudo abrir el instalador del sistema.") }
+            }
         }
     }
 
