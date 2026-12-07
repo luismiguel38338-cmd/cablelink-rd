@@ -94,7 +94,9 @@ class PlayUpdateManager(private val context: Context) {
         }
     }
 
-    private val appUpdateManager = AppUpdateManagerFactory.create(context)
+    private val appUpdateManager by lazy {
+        runCatching { AppUpdateManagerFactory.create(context) }.getOrNull()
+    }
 
     // Ámbito propio para la descarga directa del APK de GitHub Releases.
     private val updateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -151,7 +153,7 @@ class PlayUpdateManager(private val context: Context) {
     }
 
     init {
-        runCatching { appUpdateManager.registerListener(installListener) }
+        runCatching { appUpdateManager?.registerListener(installListener) }
     }
 
     fun isOnWifi(): Boolean {
@@ -214,7 +216,7 @@ class PlayUpdateManager(private val context: Context) {
         // 1. Consulta oficial a Google Play In-App Updates
         var playUpdateDetected = false
         runCatching {
-            appUpdateManager.appUpdateInfo.addOnSuccessListener { info ->
+            appUpdateManager?.appUpdateInfo?.addOnSuccessListener { info ->
                 cachedUpdateInfo = info
                 val now = System.currentTimeMillis()
                 val available = info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE
@@ -254,7 +256,7 @@ class PlayUpdateManager(private val context: Context) {
                     }
                     if (autoTriggerLauncher != null && info.isUpdateTypeAllowed(updateType)) {
                         runCatching {
-                            appUpdateManager.startUpdateFlowForResult(
+                            appUpdateManager?.startUpdateFlowForResult(
                                 info,
                                 autoTriggerLauncher,
                                 AppUpdateOptions.newBuilder(updateType).build()
@@ -364,7 +366,8 @@ class PlayUpdateManager(private val context: Context) {
         mode: AutoUpdateMode
     ) {
         val info = cachedUpdateInfo
-        if (info != null && info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE) {
+        val manager = appUpdateManager
+        if (manager != null && info != null && info.updateAvailability() == UpdateAvailability.UPDATE_AVAILABLE) {
             val type = if (mode == AutoUpdateMode.IMMEDIATE && info.isUpdateTypeAllowed(AppUpdateType.IMMEDIATE)) {
                 AppUpdateType.IMMEDIATE
             } else {
@@ -372,7 +375,7 @@ class PlayUpdateManager(private val context: Context) {
             }
             if (info.isUpdateTypeAllowed(type)) {
                 val started = runCatching {
-                    appUpdateManager.startUpdateFlowForResult(
+                    manager.startUpdateFlowForResult(
                         info,
                         launcher,
                         AppUpdateOptions.newBuilder(type).build()
@@ -486,12 +489,13 @@ class PlayUpdateManager(private val context: Context) {
         activity: Activity,
         launcher: ActivityResultLauncher<IntentSenderRequest>
     ) {
+        val manager = appUpdateManager ?: return
         runCatching {
-            appUpdateManager.appUpdateInfo.addOnSuccessListener { info ->
+            manager.appUpdateInfo.addOnSuccessListener { info ->
                 if (info.installStatus() == InstallStatus.DOWNLOADED) {
                     _state.update { it.copy(readyToCompleteInstall = true) }
                 } else if (info.updateAvailability() == UpdateAvailability.DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS) {
-                    appUpdateManager.startUpdateFlowForResult(
+                    manager.startUpdateFlowForResult(
                         info,
                         launcher,
                         AppUpdateOptions.newBuilder(AppUpdateType.IMMEDIATE).build()
@@ -502,7 +506,7 @@ class PlayUpdateManager(private val context: Context) {
     }
 
     fun completeFlexibleUpdate() {
-        runCatching { appUpdateManager.completeUpdate() }
+        runCatching { appUpdateManager?.completeUpdate() }
     }
 
     /**

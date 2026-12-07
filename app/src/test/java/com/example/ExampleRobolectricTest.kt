@@ -139,4 +139,18 @@ class ExampleRobolectricTest {
         val state = manager.connectionState.value
         assertEquals(UsbHardwareStatus.DISCONNECTED, state.hardwareStatus)
     }
+
+    @get:org.junit.Rule
+    val composeRule = androidx.compose.ui.test.junit4.createAndroidComposeRule<MainActivity>()
+
+    @Test
+    fun `main activity launches and renders splash and home without crashing`() {
+        composeRule.mainClock.autoAdvance = false
+        composeRule.mainClock.advanceTimeBy(100L)
+        composeRule.onNode(androidx.compose.ui.test.hasText("CABLELINK RD")).assertExists()
+
+        // Avanzar pasando la animación de bienvenida (~1.1 s) hasta Inicio
+        composeRule.mainClock.advanceTimeBy(1500L)
+        composeRule.onNode(androidx.compose.ui.test.hasText("EMPEZAR")).assertExists()
+    }
 }

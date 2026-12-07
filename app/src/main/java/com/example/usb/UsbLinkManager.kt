@@ -73,7 +73,7 @@ class UsbLinkManager(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+    private val usbManager: UsbManager? = context.getSystemService(Context.USB_SERVICE) as? UsbManager
 
     private val _connectionState = MutableStateFlow(ConnectionUiState())
     val connectionState: StateFlow<ConnectionUiState> = _connectionState.asStateFlow()
@@ -166,8 +166,8 @@ class UsbLinkManager(
                         logger.record("AOA", "Re-enumeración AOA en curso · ignorando desconexión transitoria")
                         return
                     }
-                    val stillHasAccessories = runCatching { usbManager.accessoryList }.getOrNull().orEmpty().isNotEmpty()
-                    val stillHasDevices = runCatching { usbManager.deviceList }.getOrNull().orEmpty().isNotEmpty()
+                    val stillHasAccessories = runCatching { usbManager?.accessoryList }.getOrNull().orEmpty().isNotEmpty()
+                    val stillHasDevices = runCatching { usbManager?.deviceList }.getOrNull().orEmpty().isNotEmpty()
                     if (!stillHasAccessories && !stillHasDevices) {
                         askedDeviceKeys.clear()
                         askedAccessoryKeys.clear()
@@ -221,8 +221,9 @@ class UsbLinkManager(
      */
     fun refreshHardwareState() {
         scope.launch {
-            val accessories = runCatching { usbManager.accessoryList }.getOrNull().orEmpty()
-            val devices = runCatching { usbManager.deviceList.values.toList() }.getOrElse { emptyList() }
+            val manager = usbManager
+            val accessories = runCatching { manager?.accessoryList }.getOrNull().orEmpty()
+            val devices = runCatching { manager?.deviceList?.values?.toList() }.getOrNull().orEmpty()
 
             if (activeTransport?.isOpen == true && (accessories.isNotEmpty() || devices.isNotEmpty())) {
                 return@launch
@@ -232,9 +233,9 @@ class UsbLinkManager(
                 return@launch
             }
 
-            if (accessories.isNotEmpty()) {
+            if (manager != null && accessories.isNotEmpty()) {
                 val accessory = accessories.first()
-                if (usbManager.hasPermission(accessory)) {
+                if (manager.hasPermission(accessory)) {
                     openAccessoryChannel(accessory)
                 } else {
                     _connectionState.update {
@@ -250,9 +251,9 @@ class UsbLinkManager(
                 return@launch
             }
 
-            if (devices.isNotEmpty()) {
+            if (manager != null && devices.isNotEmpty()) {
                 val device = devices.first()
-                if (usbManager.hasPermission(device)) {
+                if (manager.hasPermission(device)) {
                     openHostDeviceChannel(device)
                 } else {
                     _connectionState.update {
@@ -310,15 +311,16 @@ class UsbLinkManager(
      * Solicita explícitamente el permiso USB pendiente solo cuando el usuario pulsa reintentar.
      */
     fun requestPendingUsbPermissionOrRefresh() {
+        val manager = usbManager ?: return
         askedDeviceKeys.clear()
         askedAccessoryKeys.clear()
-        val accessory = runCatching { usbManager.accessoryList }.getOrNull()?.firstOrNull()
-        if (accessory != null && !usbManager.hasPermission(accessory)) {
+        val accessory = runCatching { manager.accessoryList }.getOrNull()?.firstOrNull()
+        if (accessory != null && !manager.hasPermission(accessory)) {
             requestAccessoryPermissionOnce(accessory, forcePrompt = true)
             return
         }
-        val device = runCatching { usbManager.deviceList.values.firstOrNull() }.getOrNull()
-        if (device != null && !usbManager.hasPermission(device)) {
+        val device = runCatching { manager.deviceList.values.firstOrNull() }.getOrNull()
+        if (device != null && !manager.hasPermission(device)) {
             requestDevicePermissionOnce(device, forcePrompt = true)
             return
         }
@@ -335,7 +337,7 @@ class UsbLinkManager(
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
         val pendingIntent = PendingIntent.getBroadcast(context, 1001, intent, flags)
-        runCatching { usbManager.requestPermission(device, pendingIntent) }
+        runCatching { usbManager?.requestPermission(device, pendingIntent) }
     }
 
     private fun requestAccessoryPermissionOnce(accessory: UsbAccessory, forcePrompt: Boolean) {
@@ -348,12 +350,12 @@ class UsbLinkManager(
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
         val pendingIntent = PendingIntent.getBroadcast(context, 1002, intent, flags)
-        runCatching { usbManager.requestPermission(accessory, pendingIntent) }
+        runCatching { usbManager?.requestPermission(accessory, pendingIntent) }
     }
 
     private fun openAccessoryChannel(accessory: UsbAccessory) {
         runCatching {
-            val pfd = usbManager.openAccessory(accessory)
+            val pfd = usbManager?.openAccessory(accessory)
                 ?: throw IOException("El sistema no permitió abrir el descriptor de accesorio USB.")
             val transport = UsbAccessoryTransport(pfd)
             attachTransport(transport, UsbHardwareStatus.CONNECTED_ACCESSORY, "Conectado (Accesorio USB)")
@@ -369,7 +371,7 @@ class UsbLinkManager(
     }
 
     private suspend fun openHostDeviceChannel(device: UsbDevice) {
-        val connection = usbManager.openDevice(device)
+        val connection = usbManager?.openDevice(device)
         if (connection == null) {
             _connectionState.update {
                 it.copy(
@@ -445,7 +447,7 @@ class UsbLinkManager(
             inEndpoint = inEp,
             outEndpoint = outEp,
             isDeviceStillPresent = {
-                usbManager.deviceList.values.any { it.deviceId == targetDeviceId }
+                usbManager?.deviceList?.values?.any { it.deviceId == targetDeviceId } == true
             }
         )
         attachTransport(transport, UsbHardwareStatus.CONNECTED_HOST, "Conectado (Host USB)")
@@ -1454,13 +1456,14 @@ class UsbLinkManager(
                     CableTransferService.notifyReconnecting(context, attempt)
                 }
 
-                val acc = runCatching { usbManager.accessoryList?.firstOrNull() }.getOrNull()
-                if (acc != null && usbManager.hasPermission(acc)) {
+                val manager = usbManager
+                val acc = runCatching { manager?.accessoryList?.firstOrNull() }.getOrNull()
+                if (manager != null && acc != null && manager.hasPermission(acc)) {
                     openAccessoryChannel(acc)
                     if (activeTransport?.isOpen == true) return@launch
                 }
-                val dev = runCatching { usbManager.deviceList.values.firstOrNull() }.getOrNull()
-                if (dev != null && usbManager.hasPermission(dev) && AoaHandshake.isAoaDevice(dev)) {
+                val dev = runCatching { manager?.deviceList?.values?.firstOrNull() }.getOrNull()
+                if (manager != null && dev != null && manager.hasPermission(dev) && AoaHandshake.isAoaDevice(dev)) {
                     openHostDeviceChannel(dev)
                     if (activeTransport?.isOpen == true) return@launch
                 }
@@ -1642,8 +1645,8 @@ class UsbLinkManager(
      * Comprueba de forma real si el cable conectado soporta líneas de datos o es solo de carga.
      */
     fun inspectCable(): CableInspectionResult {
-        val devices = runCatching { usbManager.deviceList.values.toList() }.getOrElse { emptyList() }
-        val accessories = runCatching { usbManager.accessoryList.orEmpty().toList() }.getOrElse { emptyList() }
+        val devices = runCatching { usbManager?.deviceList?.values?.toList() }.getOrNull().orEmpty()
+        val accessories = runCatching { usbManager?.accessoryList?.toList() }.getOrNull().orEmpty()
 
         return when {
             activeTransport?.isOpen == true -> CableInspectionResult(
@@ -1686,8 +1689,8 @@ class UsbLinkManager(
         val pm = context.packageManager
         val supportsHost = pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_USB_HOST)
         val supportsAccessory = pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_USB_ACCESSORY)
-        val devices = runCatching { usbManager.deviceList.values.toList() }.getOrElse { emptyList() }
-        val accessories = runCatching { usbManager.accessoryList.orEmpty().toList() }.getOrElse { emptyList() }
+        val devices = runCatching { usbManager?.deviceList?.values?.toList() }.getOrNull().orEmpty()
+        val accessories = runCatching { usbManager?.accessoryList?.toList() }.getOrNull().orEmpty()
 
         val devSummary = if (devices.isEmpty()) {
             "Ningún dispositivo USB Host detectado"

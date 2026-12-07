@@ -33,12 +33,12 @@ class ScreenCastEngine(private val context: Context) {
     /**
      * Comprueba si el hardware del teléfono dispone de códec AVC (H.264).
      */
-    fun supportsAvcHardwareOrSoftware(): Boolean {
+    fun supportsAvcHardwareOrSoftware(): Boolean = runCatching {
         val list = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-        return list.codecInfos.any { info ->
+        list.codecInfos.any { info ->
             info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, ignoreCase = true) }
         }
-    }
+    }.getOrDefault(false)
 
     /**
      * Inicia la codificación en vivo desde MediaProjection enviando cada unidad NAL H.264 por el canal USB.
