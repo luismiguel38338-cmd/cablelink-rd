@@ -1,5 +1,7 @@
 package com.example.ui.navigation
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,7 +26,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -35,6 +36,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.model.FileCategory
 import com.example.ui.screens.ConnectedScreen
 import com.example.ui.screens.GamesAndAppsScreen
 import com.example.ui.screens.HistoryScreen
@@ -43,6 +45,7 @@ import com.example.ui.screens.RoleSelectionScreen
 import com.example.ui.screens.ScreenShareScreen
 import com.example.ui.screens.SendFilesScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.ToolsScreen
 import com.example.ui.screens.TransferringScreen
 import com.example.ui.screens.WelcomeScreen
 import com.example.ui.theme.CyanAccent
@@ -50,12 +53,11 @@ import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.NavyDeep
 import com.example.ui.theme.NavySurface
 import com.example.ui.theme.TextMuted
-import com.example.ui.theme.TextPrimary
 import com.example.ui.viewmodel.MainViewModel
 import kotlinx.serialization.Serializable
 
 /**
- * Rutas type-safe de las 10 pantallas de CABLELINK RD.
+ * Rutas type-safe de las 11 pantallas de CABLELINK RD.
  */
 sealed interface Route {
     @Serializable data object Splash : Route
@@ -68,6 +70,7 @@ sealed interface Route {
     @Serializable data object ScreenShare : Route
     @Serializable data object History : Route
     @Serializable data object Settings : Route
+    @Serializable data object Tools : Route
 }
 
 private data class BottomNavTab(
@@ -86,8 +89,8 @@ private val bottomTabs = listOf(
 )
 
 /**
- * Controlador único de navegación para las 10 pantallas.
- * Preserva el estado de cada pestaña y nunca regresa solo sin acción del usuario.
+ * Controlador único de navegación para las 11 pantallas.
+ * Preserva el estado de cada pestaña y la conexión USB global.
  */
 @Composable
 fun CableLinkRoot(viewModel: MainViewModel) {
@@ -100,6 +103,14 @@ fun CableLinkRoot(viewModel: MainViewModel) {
     val screenShareState by viewModel.screenShareState.collectAsStateWithLifecycle()
     val historyItems by viewModel.historyItems.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
+    val diagnostics by viewModel.diagnostics.collectAsStateWithLifecycle()
+    val cableInspection by viewModel.cableInspection.collectAsStateWithLifecycle()
+    val speedTestState by viewModel.speedTestState.collectAsStateWithLifecycle()
+    val clipboardState by viewModel.clipboardState.collectAsStateWithLifecycle()
+    val smartSyncSummary by viewModel.smartSyncSummary.collectAsStateWithLifecycle()
+    val toolsFeedback by viewModel.toolsFeedbackMessage.collectAsStateWithLifecycle()
+    val connectionLogs by viewModel.connectionLogs.collectAsStateWithLifecycle()
 
     val activeCategory by viewModel.activeFileCategory.collectAsStateWithLifecycle()
     val fileCandidates by viewModel.fileCandidates.collectAsStateWithLifecycle()
@@ -109,6 +120,15 @@ fun CableLinkRoot(viewModel: MainViewModel) {
     val isLoadingApps by viewModel.isLoadingApps.collectAsStateWithLifecycle()
     val appsSearchQuery by viewModel.appsSearchQuery.collectAsStateWithLifecycle()
     val gamesOnly by viewModel.gamesOnlyFilter.collectAsStateWithLifecycle()
+
+    val playUpdateLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { /* Google Play maneja la confirmación del usuario */ }
+
+    // Búsqueda automática diaria de actualizaciones al iniciar la app
+    LaunchedEffect(Unit) {
+        viewModel.maybeRunStartupUpdateCheck(playUpdateLauncher)
+    }
 
     // Si este teléfono comienza a recibir una transferencia entrante por USB, mostrar la pantalla Transfiriendo
     LaunchedEffect(transferState.isActive, transferState.isReceiving) {
@@ -203,6 +223,7 @@ fun CableLinkRoot(viewModel: MainViewModel) {
                 composable<Route.Home> {
                     HomeScreen(
                         connectionState = connectionState,
+                        updateState = appUpdateState,
                         onStartClick = {
                             if (connectionState.isBothPhonesReady) {
                                 navController.navigate(Route.Connected)
@@ -211,7 +232,13 @@ fun CableLinkRoot(viewModel: MainViewModel) {
                             }
                         },
                         onRefreshUsbClick = { viewModel.refreshUsbHardware() },
-                        onOpenSettings = { navController.navigate(Route.Settings) }
+                        onOpenTools = {
+                            viewModel.refreshDiagnostics()
+                            navController.navigate(Route.Tools)
+                        },
+                        onOpenSettings = { navController.navigate(Route.Settings) },
+                        onTriggerUpdate = { viewModel.startPendingUpdate(playUpdateLauncher) },
+                        onCompleteFlexibleUpdate = { viewModel.completeFlexibleUpdate() }
                     )
                 }
 
@@ -234,6 +261,10 @@ fun CableLinkRoot(viewModel: MainViewModel) {
                         onNavigateSendFiles = { navController.navigate(Route.SendFiles) },
                         onNavigateGamesAndApps = { navController.navigate(Route.GamesAndApps) },
                         onNavigateScreenShare = { navController.navigate(Route.ScreenShare) },
+                        onNavigateTools = {
+                            viewModel.refreshDiagnostics()
+                            navController.navigate(Route.Tools)
+                        },
                         onChangeRole = { navController.navigate(Route.RoleSelection) },
                         onRefreshUsb = { viewModel.refreshUsbHardware() },
                         onBack = { navController.popBackStack() },
@@ -334,16 +365,75 @@ fun CableLinkRoot(viewModel: MainViewModel) {
                     )
                 }
 
-                // 10 · AJUSTES
+                // 10 · AJUSTES AMPLIADOS
                 composable<Route.Settings> {
                     SettingsScreen(
                         settings = settings,
+                        updateState = appUpdateState,
+                        logEventsCount = connectionLogs.size,
+                        onUpdateKeepConnectionScreenOff = viewModel::updateKeepConnectionScreenOff,
+                        onUpdateAutoReconnectUsb = viewModel::updateAutoReconnectUsb,
+                        onUpdateKeepAlivePing = viewModel::updateKeepAlivePing,
+                        onUpdateConnectionTimeout = viewModel::updateConnectionTimeoutSeconds,
+                        onUpdateAutoCheckUpdates = viewModel::updateAutoCheckUpdates,
+                        onUpdateWifiOnlyUpdates = viewModel::updateWifiOnlyUpdates,
+                        onCheckUpdatesNow = { viewModel.checkUpdatesManually(playUpdateLauncher) },
+                        onTriggerUpdate = { viewModel.startPendingUpdate(playUpdateLauncher) },
+                        onCompleteFlexibleUpdate = { viewModel.completeFlexibleUpdate() },
                         onUpdateDestinationFolder = viewModel::updateDestinationFolder,
-                        onUpdateDefaultQuality = viewModel::updateDefaultScreenQuality,
-                        onUpdateKeepScreenOn = viewModel::updateKeepScreenOn,
                         onUpdateSoundOnComplete = viewModel::updateSoundOnComplete,
                         onUpdateVibrateOnComplete = viewModel::updateVibrateOnComplete,
+                        onUpdateKeepScreenOn = viewModel::updateKeepScreenOn,
+                        onUpdateVerifySha256 = viewModel::updateVerifySha256,
+                        onUpdateUsbChunkSizeKb = viewModel::updateUsbChunkSizeKb,
+                        onUpdateDefaultQuality = viewModel::updateDefaultScreenQuality,
+                        onExportConnectionLog = viewModel::buildShareConnectionLogIntent,
+                        onOpenTools = {
+                            viewModel.refreshDiagnostics()
+                            navController.navigate(Route.Tools)
+                        },
+                        onResetDefaults = viewModel::resetSettingsDefaults,
                         onBack = { navController.popBackStack() }
+                    )
+                }
+
+                // 11 · HERRAMIENTAS USB
+                composable<Route.Tools> {
+                    ToolsScreen(
+                        connectionState = connectionState,
+                        diagnostics = diagnostics,
+                        cableInspection = cableInspection,
+                        speedTestState = speedTestState,
+                        clipboardState = clipboardState,
+                        smartSyncSummary = smartSyncSummary,
+                        feedbackMessage = toolsFeedback,
+                        onClearFeedback = viewModel::clearToolsFeedback,
+                        onRefreshUsb = viewModel::refreshUsbHardware,
+                        onExportAndSendContacts = {
+                            viewModel.exportAndSendContacts {
+                                navController.navigate(Route.Transferring)
+                            }
+                        },
+                        onSendClipboardText = viewModel::sendClipboardText,
+                        onCompareOnlyNewFolder = viewModel::compareOnlyNewFolder,
+                        onCompareOnlyNewMedia = { uris ->
+                            viewModel.compareOnlyNewUris(uris, FileCategory.FOTOS)
+                        },
+                        onSendOnlyNewFiles = {
+                            viewModel.sendOnlyNewFiles {
+                                navController.navigate(Route.Transferring)
+                            }
+                        },
+                        onRunSpeedTest = viewModel::runCableSpeedTest,
+                        onInspectCable = viewModel::inspectCableNow,
+                        onStartBackupFolder = { uri, label ->
+                            viewModel.startDatedFolderBackup(uri, label) {
+                                navController.navigate(Route.Transferring)
+                            }
+                        },
+                        onClearTempFiles = viewModel::clearTempFiles,
+                        onBack = { navController.popBackStack() },
+                        onOpenSettings = { navController.navigate(Route.Settings) }
                     )
                 }
             }

@@ -1,32 +1,50 @@
 package com.example.ui.viewmodel
 
+import android.app.Activity
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.IntentSenderRequest
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.CableLinkApp
 import com.example.data.HistoryEntity
 import com.example.model.AppSettings
+import com.example.model.CableInspectionResult
+import com.example.model.ConnectionLogEntry
 import com.example.model.ConnectionUiState
 import com.example.model.DeviceRole
 import com.example.model.FileCategory
 import com.example.model.InstalledAppInfo
 import com.example.model.ScreenQuality
 import com.example.model.ScreenShareState
+import com.example.model.SharedClipboardState
+import com.example.model.SmartSyncSummary
+import com.example.model.SpeedTestResult
 import com.example.model.TransferCandidate
 import com.example.model.TransferSessionState
+import com.example.model.UsbDiagnosticSnapshot
+import com.example.model.formatBytes
+import com.example.update.AppUpdateUiState
+import com.example.update.AutoUpdateMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * ViewModel principal de CABLELINK RD que expone el estado reactivo único
- * de conexión USB, archivos seleccionados, juegos/apps, transmisión e historial.
+ * de conexión USB, archivos, juegos/apps, herramientas, actualizaciones automáticas y ajustes.
  */
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -34,12 +52,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val usbLinkManager = app.usbLinkManager
     private val mediaStorage = app.mediaStorageHelper
     private val installedAppsRepo = app.installedAppsRepository
+    private val contactsVcfHelper = app.contactsVcfHelper
     private val historyRepo = app.historyRepository
     private val settingsStore = app.settingsDataStore
+    private val playUpdateManager = app.playUpdateManager
+    private val connectionLogger = app.connectionLogger
 
     val connectionState: StateFlow<ConnectionUiState> = usbLinkManager.connectionState
     val transferState: StateFlow<TransferSessionState> = usbLinkManager.transferState
     val screenShareState: StateFlow<ScreenShareState> = usbLinkManager.screenShareState
+    val clipboardState: StateFlow<SharedClipboardState> = usbLinkManager.clipboardState
+    val speedTestState: StateFlow<SpeedTestResult> = usbLinkManager.speedTestState
+    val appUpdateState: StateFlow<AppUpdateUiState> = playUpdateManager.state
+    val connectionLogs: StateFlow<List<ConnectionLogEntry>> = connectionLogger.logsFlow
 
     val historyItems: StateFlow<List<HistoryEntity>> = historyRepo.historyFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -68,12 +93,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _gamesOnlyFilter = MutableStateFlow(false)
     val gamesOnlyFilter: StateFlow<Boolean> = _gamesOnlyFilter.asStateFlow()
 
+    private val _diagnostics = MutableStateFlow(UsbDiagnosticSnapshot())
+    val diagnostics: StateFlow<UsbDiagnosticSnapshot> = _diagnostics.asStateFlow()
+
+    private val _cableInspection = MutableStateFlow(CableInspectionResult())
+    val cableInspection: StateFlow<CableInspectionResult> = _cableInspection.asStateFlow()
+
+    private val _smartSyncSummary = MutableStateFlow(SmartSyncSummary())
+    val smartSyncSummary: StateFlow<SmartSyncSummary> = _smartSyncSummary.asStateFlow()
+
+    private val _toolsFeedbackMessage = MutableStateFlow<String?>(null)
+    val toolsFeedbackMessage: StateFlow<String?> = _toolsFeedbackMessage.asStateFlow()
+
+    private var didRunStartupUpdateCheck = false
+
     init {
         loadInstalledAppsIfNeeded()
+        refreshDiagnostics()
     }
 
     fun refreshUsbHardware() {
         usbLinkManager.requestPendingUsbPermissionOrRefresh()
+        refreshDiagnostics()
     }
 
     fun selectRole(role: DeviceRole) {
@@ -128,10 +169,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (it.category == category) it.copy(selected = !allSelected) else it
             }
         }
-    }
-
-    fun removeCandidate(id: String) {
-        _fileCandidates.update { list -> list.filterNot { it.id == id } }
     }
 
     fun loadInstalledAppsIfNeeded(force: Boolean = false) {
@@ -199,6 +236,231 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { historyRepo.clearHistory() }
     }
 
+    // ---------- HERRAMIENTAS USB (PANTALLA 11) ----------
+
+    fun refreshDiagnostics() {
+        viewModelScope.launch {
+            val snap = withContext(Dispatchers.IO) { usbLinkManager.collectUsbDiagnostics() }
+            _diagnostics.value = snap
+            _cableInspection.value = usbLinkManager.inspectCable()
+        }
+    }
+
+    fun inspectCableNow() {
+        viewModelScope.launch {
+            _cableInspection.value = withContext(Dispatchers.IO) { usbLinkManager.inspectCable() }
+        }
+    }
+
+    fun runCableSpeedTest() {
+        viewModelScope.launch(Dispatchers.IO) {
+            usbLinkManager.runCableSpeedTest()
+            refreshDiagnostics()
+        }
+    }
+
+    fun sendClipboardText(text: String) {
+        if (text.isBlank()) {
+            _toolsFeedbackMessage.value = "Escribe o pega un texto antes de enviarlo por el cable."
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            if (!connectionState.value.isDataChannelReady) {
+                _toolsFeedbackMessage.value = "Conecta ambos teléfonos por cable USB para compartir el portapapeles."
+                return@launch
+            }
+            val ok = usbLinkManager.sendSharedClipboard(text)
+            _toolsFeedbackMessage.value = if (ok) {
+                "Texto enviado al portapapeles del otro teléfono."
+            } else {
+                "No se pudo enviar el texto por el canal USB."
+            }
+        }
+    }
+
+    fun exportAndSendContacts(onTransferStarted: () -> Unit) {
+        viewModelScope.launch {
+            if (!connectionState.value.isDataChannelReady) {
+                _toolsFeedbackMessage.value = "Conecta primero ambos teléfonos por cable USB para pasar la agenda."
+                return@launch
+            }
+            val result = contactsVcfHelper.exportContactsToVcf()
+            val candidate = result.candidate
+            if (candidate == null) {
+                _toolsFeedbackMessage.value = result.errorMessage ?: "No se pudieron preparar los contactos."
+                return@launch
+            }
+            _toolsFeedbackMessage.value = "Enviando ${result.contactCount} contactos en vCard (.vcf)…"
+            usbLinkManager.startTransfer(listOf(candidate))
+            onTransferStarted()
+        }
+    }
+
+    fun compareOnlyNewFolder(treeUri: Uri?) {
+        if (treeUri == null) return
+        viewModelScope.launch {
+            val resolved = mediaStorage.resolveDocumentTree(treeUri)
+            compareAgainstPeer(resolved)
+        }
+    }
+
+    fun compareOnlyNewUris(uris: List<Uri>, category: FileCategory) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val resolved = mediaStorage.resolvePickedUris(uris, category)
+            compareAgainstPeer(resolved)
+        }
+    }
+
+    private suspend fun compareAgainstPeer(candidates: List<TransferCandidate>) {
+        if (candidates.isEmpty()) {
+            _smartSyncSummary.value = SmartSyncSummary(
+                isComparing = false,
+                statusMessage = "La carpeta o selección elegida no contiene archivos."
+            )
+            return
+        }
+        if (!connectionState.value.isDataChannelReady) {
+            _smartSyncSummary.value = SmartSyncSummary(
+                isComparing = false,
+                scannedCount = candidates.size,
+                statusMessage = "Conecta el cable USB entre ambos teléfonos para consultar qué archivos faltan en el otro equipo."
+            )
+            return
+        }
+
+        _smartSyncSummary.value = SmartSyncSummary(
+            isComparing = true,
+            scannedCount = candidates.size,
+            statusMessage = "Consultando archivos existentes en el otro teléfono…"
+        )
+
+        val peerIndex = usbLinkManager.fetchPeerSyncIndex()
+        if (peerIndex == null) {
+            _smartSyncSummary.value = SmartSyncSummary(
+                isComparing = false,
+                scannedCount = candidates.size,
+                statusMessage = "El otro teléfono no respondió la consulta a tiempo. Verifica que tenga CABLELINK RD abierto."
+            )
+            return
+        }
+
+        val peerSet = peerIndex.map { it.fileName.lowercase() to it.sizeBytes }.toSet()
+        val onlyNew = candidates.filterNot { (it.name.lowercase() to it.sizeBytes) in peerSet }
+        val alreadyCount = candidates.size - onlyNew.size
+        _smartSyncSummary.value = SmartSyncSummary(
+            isComparing = false,
+            scannedCount = candidates.size,
+            alreadyOnPeerCount = alreadyCount,
+            newCandidates = onlyNew,
+            statusMessage = if (onlyNew.isEmpty()) {
+                "Los $alreadyCount archivos ya existen en el otro teléfono."
+            } else {
+                "Listos ${onlyNew.size} archivos nuevos (${formatBytes(onlyNew.sumOf { it.sizeBytes })}) · $alreadyCount repetidos omitidos."
+            }
+        )
+    }
+
+    fun sendOnlyNewFiles(onTransferStarted: () -> Unit) {
+        val list = _smartSyncSummary.value.newCandidates
+        if (list.isEmpty()) return
+        usbLinkManager.startTransfer(list)
+        onTransferStarted()
+    }
+
+    fun startDatedFolderBackup(treeUri: Uri?, label: String, onTransferStarted: () -> Unit) {
+        if (treeUri == null) return
+        viewModelScope.launch {
+            if (!connectionState.value.isDataChannelReady) {
+                _toolsFeedbackMessage.value = "Conecta el cable USB entre ambos teléfonos antes de respaldar."
+                return@launch
+            }
+            val raw = mediaStorage.resolveDocumentTree(treeUri)
+            if (raw.isEmpty()) {
+                _toolsFeedbackMessage.value = "La carpeta seleccionada está vacía."
+                return@launch
+            }
+            val dateStamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val tagged = raw.map { item ->
+                val sub = item.relativeSubPath.ifBlank { label }
+                item.copy(relativeSubPath = "Respaldos/Respaldo_$dateStamp/$sub")
+            }
+            _toolsFeedbackMessage.value = "Enviando copia de seguridad (${tagged.size} archivos)…"
+            usbLinkManager.startTransfer(tagged)
+            onTransferStarted()
+        }
+    }
+
+    fun clearTempFiles() {
+        viewModelScope.launch {
+            val freed = withContext(Dispatchers.IO) { usbLinkManager.clearPartialTempFiles() }
+            _toolsFeedbackMessage.value = if (freed > 0L) {
+                "Se liberaron ${formatBytes(freed)} en archivos temporales."
+            } else {
+                "No había archivos temporales pendientes."
+            }
+            refreshDiagnostics()
+        }
+    }
+
+    fun clearToolsFeedback() {
+        _toolsFeedbackMessage.value = null
+    }
+
+    fun buildShareConnectionLogIntent(): Intent? {
+        val logFile = connectionLogger.exportLogToFile()
+        return mediaStorage.buildShareFileIntent(logFile, "text/plain")
+    }
+
+    // ---------- ACTUALIZACIONES AUTOMÁTICAS ----------
+
+    fun maybeRunStartupUpdateCheck(launcher: ActivityResultLauncher<IntentSenderRequest>?) {
+        if (didRunStartupUpdateCheck) return
+        didRunStartupUpdateCheck = true
+        viewModelScope.launch {
+            val s = settingsStore.settingsFlow.first()
+            if (!s.autoCheckUpdates) return@launch
+            if (!playUpdateManager.shouldRunDailyAutoCheck(s.lastUpdateCheckMillis)) return@launch
+            playUpdateManager.checkForUpdates(
+                autoTriggerLauncher = launcher,
+                mode = s.autoUpdateMode,
+                wifiOnly = s.wifiOnlyUpdates,
+                manualCheck = false,
+                onCheckedTimestamp = { ts -> settingsStore.updateLastUpdateCheckMillis(ts) }
+            )
+        }
+    }
+
+    fun checkUpdatesManually(launcher: ActivityResultLauncher<IntentSenderRequest>?) {
+        viewModelScope.launch {
+            val s = settings.value
+            playUpdateManager.checkForUpdates(
+                autoTriggerLauncher = launcher,
+                mode = s.autoUpdateMode,
+                wifiOnly = false,
+                manualCheck = true,
+                onCheckedTimestamp = { ts -> settingsStore.updateLastUpdateCheckMillis(ts) }
+            )
+        }
+    }
+
+    fun startPendingUpdate(launcher: ActivityResultLauncher<IntentSenderRequest>) {
+        playUpdateManager.startPendingUpdate(launcher, settings.value.autoUpdateMode)
+    }
+
+    fun completeFlexibleUpdate() {
+        playUpdateManager.completeFlexibleUpdate()
+    }
+
+    fun resumeImmediateUpdateIfInProgress(
+        activity: Activity,
+        launcher: ActivityResultLauncher<IntentSenderRequest>
+    ) {
+        playUpdateManager.resumeImmediateUpdateIfInProgress(activity, launcher)
+    }
+
+    // ---------- AJUSTES AMPLIADOS ----------
+
     fun updateDestinationFolder(folder: String) {
         viewModelScope.launch { settingsStore.updateDestinationFolder(folder) }
     }
@@ -220,5 +482,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateVibrateOnComplete(enabled: Boolean) {
         viewModelScope.launch { settingsStore.updateVibrateOnComplete(enabled) }
+    }
+
+    fun updateKeepConnectionScreenOff(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.updateKeepConnectionScreenOff(enabled) }
+    }
+
+    fun updateAutoReconnectUsb(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.updateAutoReconnectUsb(enabled) }
+    }
+
+    fun updateKeepAlivePing(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.updateKeepAlivePing(enabled) }
+    }
+
+    fun updateConnectionTimeoutSeconds(seconds: Int) {
+        viewModelScope.launch { settingsStore.updateConnectionTimeoutSeconds(seconds) }
+    }
+
+    fun updateUsbChunkSizeKb(sizeKb: Int) {
+        viewModelScope.launch { settingsStore.updateUsbChunkSizeKb(sizeKb) }
+    }
+
+    fun updateVerifySha256(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.updateVerifySha256(enabled) }
+    }
+
+    fun updateAutoCheckUpdates(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.updateAutoCheckUpdates(enabled) }
+    }
+
+    fun updateWifiOnlyUpdates(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.updateWifiOnlyUpdates(enabled) }
+    }
+
+    fun updateAutoUpdateMode(mode: AutoUpdateMode) {
+        viewModelScope.launch { settingsStore.updateAutoUpdateMode(mode) }
+    }
+
+    fun resetSettingsDefaults() {
+        viewModelScope.launch { settingsStore.resetDefaults() }
     }
 }

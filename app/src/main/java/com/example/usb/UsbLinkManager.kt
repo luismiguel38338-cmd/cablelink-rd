@@ -19,17 +19,21 @@ import com.example.data.SettingsDataStore
 import com.example.media.MediaStorageHelper
 import com.example.media.ScreenCastEngine
 import com.example.model.AppSettings
+import com.example.model.CableInspectionResult
 import com.example.model.ConnectionUiState
 import com.example.model.DeviceRole
 import com.example.model.FileItemStatus
 import com.example.model.FileTransferProgress
 import com.example.model.ScreenQuality
 import com.example.model.ScreenShareState
+import com.example.model.SharedClipboardState
+import com.example.model.SpeedTestResult
 import com.example.model.TransferCandidate
 import com.example.model.TransferSessionState
 import com.example.model.UsbHardwareStatus
 import com.example.service.CableTransferService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,18 +46,17 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import java.io.RandomAccessFile
-import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Orquestador central del enlace físico USB entre ambos teléfonos Android.
- * Gestiona detección real de hardware, negociación AOA, transferencia por bloques
- * con verificación SHA-256, reanudación ante cortes y flujo H.264 de pantalla.
+ * Orquestador central único a nivel de aplicación para el enlace físico USB entre teléfonos.
+ * Vive en CableLinkApp (nunca en pantallas), recuerda permisos USB sin bucles, mantiene
+ * latido cada 2 s con ventana de reconexión de 10 s y comparte el mismo canal con todas las herramientas.
  */
 class UsbLinkManager(
     private val context: Context,
@@ -61,7 +64,8 @@ class UsbLinkManager(
     private val historyRepository: HistoryRepository,
     private val settingsDataStore: SettingsDataStore,
     private val feedbackNotifier: FeedbackNotifier,
-    val screenCastEngine: ScreenCastEngine
+    val screenCastEngine: ScreenCastEngine,
+    private val logger: ConnectionLogger
 ) {
     companion object {
         const val ACTION_USB_PERMISSION = "com.lmproduce.cablelink.USB_PERMISSION"
@@ -82,13 +86,29 @@ class UsbLinkManager(
     )
     val screenShareState: StateFlow<ScreenShareState> = _screenShareState.asStateFlow()
 
+    private val _clipboardState = MutableStateFlow(SharedClipboardState())
+    val clipboardState: StateFlow<SharedClipboardState> = _clipboardState.asStateFlow()
+
+    private val _speedTestState = MutableStateFlow(SpeedTestResult())
+    val speedTestState: StateFlow<SpeedTestResult> = _speedTestState.asStateFlow()
+
     private var activeTransport: UsbTransport? = null
     private var readerJob: Job? = null
+    private var heartbeatJob: Job? = null
+    private var reconnectJob: Job? = null
     private var senderJob: Job? = null
 
     private var lastCandidatesToSend: List<TransferCandidate> = emptyList()
     private val pauseRequested = AtomicBoolean(false)
     private val cancelRequested = AtomicBoolean(false)
+    private val isNegotiatingAoa = AtomicBoolean(false)
+    @Volatile private var aoaGraceUntilMs: Long = 0L
+    @Volatile private var lastPingSentMs: Long = 0L
+    @Volatile private var lastPongReceivedMs: Long = 0L
+
+    // Memoria de permisos USB ya solicitados: evita el bucle infinito de diálogos al conectar
+    private val askedDeviceKeys = ConcurrentHashMap.newKeySet<String>()
+    private val askedAccessoryKeys = ConcurrentHashMap.newKeySet<String>()
 
     // Estado de recepción incremental para soportar reanudación tras corte del cable
     private data class IncomingFileWriter(
@@ -100,6 +120,8 @@ class UsbLinkManager(
 
     private val incomingWriters = ConcurrentHashMap<String, IncomingFileWriter>()
     private val ackConfirmations = ConcurrentHashMap<String, CableProtocol.FileAckPayload>()
+    private var pendingSyncIndexDeferred: CompletableDeferred<List<CableProtocol.SyncIndexItem>>? = null
+    private val speedTestAcks = ConcurrentHashMap<Int, CompletableDeferred<CableProtocol.SpeedTestAckPayload>>()
 
     private var remoteSurface: Surface? = null
     private var remoteWidth: Int = 720
@@ -117,18 +139,47 @@ class UsbLinkManager(
                     lastUsbStateConnected = intent.getBooleanExtra("connected", false)
                     lastUsbStateConfigured = intent.getBooleanExtra("configured", false)
                     lastUsbHostConnected = intent.getBooleanExtra("host_connected", false)
+                    logger.record(
+                        "USB_STATE",
+                        "connected=$lastUsbStateConnected configured=$lastUsbStateConfigured host=$lastUsbHostConnected"
+                    )
+                    // Nunca tumbar un canal abierto ni re-disparar diálogo por eventos transitorios de USB_STATE
+                    if (activeTransport?.isOpen == true || System.currentTimeMillis() < aoaGraceUntilMs) {
+                        return
+                    }
                     refreshHardwareState()
                 }
-                UsbManager.ACTION_USB_DEVICE_ATTACHED,
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                    isNegotiatingAoa.set(false)
+                    logger.record("HARDWARE", "Dispositivo USB Host conectado físicamente")
+                    refreshHardwareState()
+                }
                 UsbManager.ACTION_USB_ACCESSORY_ATTACHED -> {
+                    isNegotiatingAoa.set(false)
+                    logger.record("HARDWARE", "Accesorio USB AOA conectado físicamente")
                     refreshHardwareState()
                 }
                 UsbManager.ACTION_USB_DEVICE_DETACHED,
                 UsbManager.ACTION_USB_ACCESSORY_DETACHED -> {
-                    handlePhysicalDisconnect()
+                    val now = System.currentTimeMillis()
+                    if (activeTransport == null && (isNegotiatingAoa.get() || now < aoaGraceUntilMs)) {
+                        logger.record("AOA", "Re-enumeración AOA en curso · ignorando desconexión transitoria")
+                        return
+                    }
+                    val stillHasAccessories = runCatching { usbManager.accessoryList }.getOrNull().orEmpty().isNotEmpty()
+                    val stillHasDevices = runCatching { usbManager.deviceList }.getOrNull().orEmpty().isNotEmpty()
+                    if (!stillHasAccessories && !stillHasDevices) {
+                        askedDeviceKeys.clear()
+                        askedAccessoryKeys.clear()
+                        logger.record("HARDWARE", "Cable USB retirado físicamente")
+                        handleFinalDisconnect("Cable desconectado")
+                    } else {
+                        refreshHardwareState()
+                    }
                 }
                 ACTION_USB_PERMISSION -> {
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    logger.record("PERMISO", "Respuesta permiso USB del sistema: concedido=$granted")
                     if (granted) {
                         refreshHardwareState()
                     } else {
@@ -137,7 +188,7 @@ class UsbLinkManager(
                                 hardwareStatus = UsbHardwareStatus.PERMISSION_REQUIRED,
                                 usbPermissionPending = true,
                                 activeUsbModeLabel = "Permiso USB denegado",
-                                diagnosticMessage = "Acepta el permiso USB del sistema para abrir el canal de datos."
+                                diagnosticMessage = "Toca aquí para volver a solicitar el permiso USB del sistema."
                             )
                         }
                     }
@@ -161,6 +212,7 @@ class UsbLinkManager(
             @Suppress("UnspecifiedRegisterReceiverFlag")
             context.registerReceiver(usbReceiver, filter)
         }
+        logger.record("INICIO", "Gestor USB global inicializado")
         refreshHardwareState()
     }
 
@@ -172,7 +224,11 @@ class UsbLinkManager(
             val accessories = runCatching { usbManager.accessoryList }.getOrNull().orEmpty()
             val devices = runCatching { usbManager.deviceList.values.toList() }.getOrElse { emptyList() }
 
-            if (activeTransport != null && (accessories.isNotEmpty() || devices.isNotEmpty())) {
+            if (activeTransport?.isOpen == true && (accessories.isNotEmpty() || devices.isNotEmpty())) {
+                return@launch
+            }
+
+            if (System.currentTimeMillis() < aoaGraceUntilMs && accessories.isEmpty() && devices.isEmpty()) {
                 return@launch
             }
 
@@ -189,7 +245,7 @@ class UsbLinkManager(
                             diagnosticMessage = "Pulsa para conceder permiso de accesorio USB."
                         )
                     }
-                    requestAccessoryPermission(accessory)
+                    requestAccessoryPermissionOnce(accessory, forcePrompt = false)
                 }
                 return@launch
             }
@@ -207,22 +263,28 @@ class UsbLinkManager(
                             diagnosticMessage = "Concede el permiso USB del sistema para enlazar el otro teléfono."
                         )
                     }
-                    requestDevicePermission(device)
+                    requestDevicePermissionOnce(device, forcePrompt = false)
                 }
                 return@launch
             }
 
             if (lastUsbStateConnected || lastUsbHostConnected) {
+                val chargeOnlyLikely = lastUsbStateConnected && !lastUsbStateConfigured && !lastUsbHostConnected
                 _connectionState.update {
                     it.copy(
                         hardwareStatus = UsbHardwareStatus.CABLE_DETECTED_WAITING_MODE,
                         usbPermissionPending = false,
+                        isChargeOnlyCable = chargeOnlyLikely,
                         activeUsbModeLabel = if (lastUsbStateConfigured) {
                             "Cable conectado · Esperando al otro teléfono"
                         } else {
-                            "Cable detectado (modo carga / OTG)"
+                            "Cable detectado (verifica si es de datos)"
                         },
-                        diagnosticMessage = "El cable está conectado. Asegúrate de abrir CABLELINK RD en el otro teléfono y usar un cable USB con líneas de datos (OTG / USB-C a USB-C)."
+                        diagnosticMessage = if (chargeOnlyLikely) {
+                            "El cable suministra energía pero no configuró datos USB. Asegúrate de abrir CABLELINK RD en ambos teléfonos o usa otro cable USB con líneas de datos."
+                        } else {
+                            "Cable detectado. Asegúrate de abrir CABLELINK RD en ambos teléfonos."
+                        }
                     )
                 }
             } else {
@@ -233,6 +295,9 @@ class UsbLinkManager(
                         peerRole = DeviceRole.NONE,
                         roleConflict = false,
                         usbPermissionPending = false,
+                        lastPingLatencyMs = null,
+                        reconnectAttempt = 0,
+                        isChargeOnlyCable = false,
                         activeUsbModeLabel = "Sin cable",
                         diagnosticMessage = null
                     )
@@ -242,23 +307,30 @@ class UsbLinkManager(
     }
 
     /**
-     * Solicita explícitamente el permiso USB pendiente al sistema si el usuario toca reintentar.
+     * Solicita explícitamente el permiso USB pendiente solo cuando el usuario pulsa reintentar.
      */
     fun requestPendingUsbPermissionOrRefresh() {
+        askedDeviceKeys.clear()
+        askedAccessoryKeys.clear()
         val accessory = runCatching { usbManager.accessoryList }.getOrNull()?.firstOrNull()
         if (accessory != null && !usbManager.hasPermission(accessory)) {
-            requestAccessoryPermission(accessory)
+            requestAccessoryPermissionOnce(accessory, forcePrompt = true)
             return
         }
         val device = runCatching { usbManager.deviceList.values.firstOrNull() }.getOrNull()
         if (device != null && !usbManager.hasPermission(device)) {
-            requestDevicePermission(device)
+            requestDevicePermissionOnce(device, forcePrompt = true)
             return
         }
         refreshHardwareState()
     }
 
-    private fun requestDevicePermission(device: UsbDevice) {
+    private fun requestDevicePermissionOnce(device: UsbDevice, forcePrompt: Boolean) {
+        val key = "${device.vendorId}:${device.productId}:${device.deviceName}"
+        if (!forcePrompt && !askedDeviceKeys.add(key)) return
+        if (forcePrompt) askedDeviceKeys.add(key)
+
+        logger.record("PERMISO", "Solicitando permiso USB único para dispositivo $key")
         val intent = Intent(ACTION_USB_PERMISSION).apply { setPackage(context.packageName) }
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
@@ -266,7 +338,12 @@ class UsbLinkManager(
         runCatching { usbManager.requestPermission(device, pendingIntent) }
     }
 
-    private fun requestAccessoryPermission(accessory: UsbAccessory) {
+    private fun requestAccessoryPermissionOnce(accessory: UsbAccessory, forcePrompt: Boolean) {
+        val key = "${accessory.manufacturer}:${accessory.model}:${accessory.serial}"
+        if (!forcePrompt && !askedAccessoryKeys.add(key)) return
+        if (forcePrompt) askedAccessoryKeys.add(key)
+
+        logger.record("PERMISO", "Solicitando permiso USB único para accesorio $key")
         val intent = Intent(ACTION_USB_PERMISSION).apply { setPackage(context.packageName) }
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
@@ -305,6 +382,8 @@ class UsbLinkManager(
         }
 
         if (!AoaHandshake.isAoaDevice(device)) {
+            isNegotiatingAoa.set(true)
+            aoaGraceUntilMs = System.currentTimeMillis() + 4000L
             _connectionState.update {
                 it.copy(
                     hardwareStatus = UsbHardwareStatus.CONNECTING_AOA,
@@ -315,6 +394,8 @@ class UsbLinkManager(
             val switched = AoaHandshake.initiateAccessoryMode(connection)
             runCatching { connection.close() }
             if (!switched) {
+                isNegotiatingAoa.set(false)
+                aoaGraceUntilMs = 0L
                 _connectionState.update {
                     it.copy(
                         hardwareStatus = UsbHardwareStatus.UNSUPPORTED_OR_CHARGE_ONLY,
@@ -323,8 +404,9 @@ class UsbLinkManager(
                     )
                 }
             } else {
-                // El dispositivo se re-enumerará con VID/PID de AOA y lanzará USB_DEVICE_ATTACHED
-                delay(800)
+                // Esperar re-enumeración AOA sin soltar el estado de conexión
+                delay(1200)
+                isNegotiatingAoa.set(false)
                 refreshHardwareState()
             }
             return
@@ -356,7 +438,16 @@ class UsbLinkManager(
             return
         }
 
-        val transport = UsbHostTransport(connection, usbInterface, inEp, outEp)
+        val targetDeviceId = device.deviceId
+        val transport = UsbHostTransport(
+            connection = connection,
+            usbInterface = usbInterface,
+            inEndpoint = inEp,
+            outEndpoint = outEp,
+            isDeviceStillPresent = {
+                usbManager.deviceList.values.any { it.deviceId == targetDeviceId }
+            }
+        )
         attachTransport(transport, UsbHardwareStatus.CONNECTED_HOST, "Conectado (Host USB)")
     }
 
@@ -384,21 +475,95 @@ class UsbLinkManager(
         status: UsbHardwareStatus,
         label: String
     ) {
+        reconnectJob?.cancel()
+        reconnectJob = null
         closeTransportOnly()
+        isNegotiatingAoa.set(false)
+        aoaGraceUntilMs = 0L
+        lastPongReceivedMs = System.currentTimeMillis()
         activeTransport = transport
+        logger.record("ENLACE", "Canal USB abierto correctamente: $label (${transport.modeDescription})")
+
         _connectionState.update {
             it.copy(
                 hardwareStatus = status,
                 usbPermissionPending = false,
+                reconnectAttempt = 0,
+                isChargeOnlyCable = false,
                 activeUsbModeLabel = label,
                 diagnosticMessage = null
             )
         }
         startReaderLoop(transport)
-        sendHelloAndRole()
+        startHeartbeatLoop(transport)
+        sendHelloAndRoleWithRetry(transport)
+
+        scope.launch {
+            val settings = settingsDataStore.settingsFlow.first()
+            if (settings.keepConnectionScreenOff && !_transferState.value.isActive) {
+                CableTransferService.keepAliveLink(context, label)
+            }
+            if (settings.autoReconnectUsb && _transferState.value.cableInterrupted && _transferState.value.isActive) {
+                delay(600)
+                resumeTransfer()
+            }
+        }
+    }
+
+    /**
+     * Latido de conexión cada 2 segundos; ante fallo intenta reconectar durante hasta 10 s antes de desconectar.
+     */
+    private fun startHeartbeatLoop(transport: UsbTransport) {
+        heartbeatJob?.cancel()
+        heartbeatJob = scope.launch {
+            while (transport.isOpen && activeTransport === transport) {
+                delay(2000L)
+                val settings = runCatching { settingsDataStore.settingsFlow.first() }.getOrNull()
+                if (settings?.keepAlivePingEnabled != true) continue
+                if (_transferState.value.isActive) {
+                    lastPongReceivedMs = System.currentTimeMillis()
+                    continue
+                }
+                lastPingSentMs = System.currentTimeMillis()
+                val writeOk = runCatching {
+                    CableProtocol.writePacket(
+                        transport.outputStream,
+                        CableProtocol.PacketType.PING,
+                        ByteArray(0)
+                    )
+                }.isSuccess
+                if (!writeOk) {
+                    logger.record("LATIDO", "Fallo al enviar latido PING USB · iniciando reconexión")
+                    handleConnectionLossDetected()
+                    return@launch
+                }
+                val silenceMs = System.currentTimeMillis() - lastPongReceivedMs
+                val timeoutMs = (settings.connectionTimeoutSeconds.coerceIn(5, 30)) * 1000L
+                if (lastPongReceivedMs > 0L && silenceMs > timeoutMs) {
+                    logger.record("LATIDO", "Tiempo de espera de latido excedido (${silenceMs}ms) · iniciando reconexión")
+                    handleConnectionLossDetected()
+                    return@launch
+                }
+            }
+        }
+    }
+
+    fun sendManualPing() {
+        val transport = activeTransport ?: return
+        scope.launch {
+            lastPingSentMs = System.currentTimeMillis()
+            runCatching {
+                CableProtocol.writePacket(
+                    transport.outputStream,
+                    CableProtocol.PacketType.PING,
+                    ByteArray(0)
+                )
+            }
+        }
     }
 
     fun setLocalRole(role: DeviceRole) {
+        logger.record("ROL", "Rol local seleccionado: $role")
         _connectionState.update { current ->
             val conflict = current.peerRole != DeviceRole.NONE &&
                 role != DeviceRole.NONE &&
@@ -426,21 +591,28 @@ class UsbLinkManager(
         setLocalRole(opposite)
     }
 
-    private fun sendHelloAndRole() {
+    /**
+     * Negociación inicial de modelo y rol con reintentos automáticos (hasta 5 intentos cada 1 s).
+     */
+    private fun sendHelloAndRoleWithRetry(transport: UsbTransport) {
         scope.launch {
-            val transport = activeTransport ?: return@launch
-            val state = _connectionState.value
-            val hello = CableProtocol.HelloPayload(
-                deviceModel = state.localModel,
-                role = state.localRole,
-                supportsAvc = screenCastEngine.supportsAvcHardwareOrSoftware()
-            )
-            runCatching {
-                CableProtocol.writePacket(
-                    transport.outputStream,
-                    CableProtocol.PacketType.HELLO,
-                    CableProtocol.encodeJson(hello)
+            for (attempt in 1..5) {
+                if (activeTransport !== transport || !transport.isOpen) return@launch
+                val state = _connectionState.value
+                val hello = CableProtocol.HelloPayload(
+                    deviceModel = state.localModel,
+                    role = state.localRole,
+                    supportsAvc = screenCastEngine.supportsAvcHardwareOrSoftware()
                 )
+                runCatching {
+                    CableProtocol.writePacket(
+                        transport.outputStream,
+                        CableProtocol.PacketType.HELLO,
+                        CableProtocol.encodeJson(hello)
+                    )
+                }
+                if (_connectionState.value.peerModel != null) return@launch
+                delay(1000L)
             }
         }
     }
@@ -455,8 +627,9 @@ class UsbLinkManager(
                 }
             } catch (_: CancellationException) {
                 // Cierre controlado
-            } catch (_: Exception) {
-                handlePhysicalDisconnect()
+            } catch (err: Exception) {
+                logger.record("LECTURA", "Lectura USB interrumpida: ${err.message}")
+                handleConnectionLossDetected()
             }
         }
     }
@@ -602,6 +775,7 @@ class UsbLinkManager(
             }
 
             CableProtocol.PacketType.PING -> {
+                lastPongReceivedMs = System.currentTimeMillis()
                 activeTransport?.let { transport ->
                     runCatching {
                         CableProtocol.writePacket(transport.outputStream, CableProtocol.PacketType.PONG, ByteArray(0))
@@ -609,7 +783,68 @@ class UsbLinkManager(
                 }
             }
 
-            CableProtocol.PacketType.PONG -> Unit
+            CableProtocol.PacketType.PONG -> {
+                lastPongReceivedMs = System.currentTimeMillis()
+                if (lastPingSentMs > 0L) {
+                    val rtt = (System.currentTimeMillis() - lastPingSentMs).coerceAtLeast(1L)
+                    _connectionState.update { it.copy(lastPingLatencyMs = rtt) }
+                }
+            }
+
+            CableProtocol.PacketType.CLIPBOARD_SYNC -> {
+                val clip = CableProtocol.decodeJson<CableProtocol.ClipboardPayload>(packet.payload)
+                withContext(Dispatchers.Main) {
+                    runCatching {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("CableLink RD", clip.text))
+                    }
+                }
+                _clipboardState.update {
+                    it.copy(lastReceivedText = clip.text, lastReceivedAtMillis = clip.timestampMillis)
+                }
+                logger.record("HERRAMIENTAS", "Portapapeles recibido por USB (${clip.text.length} caracteres)")
+            }
+
+            CableProtocol.PacketType.SYNC_INDEX_REQUEST -> {
+                val items = mediaStorage.listExistingReceivedIndex()
+                val response = CableProtocol.SyncIndexPayload(items)
+                activeTransport?.let { transport ->
+                    runCatching {
+                        CableProtocol.writePacket(
+                            transport.outputStream,
+                            CableProtocol.PacketType.SYNC_INDEX_RESPONSE,
+                            CableProtocol.encodeJson(response)
+                        )
+                    }
+                }
+            }
+
+            CableProtocol.PacketType.SYNC_INDEX_RESPONSE -> {
+                val payload = CableProtocol.decodeJson<CableProtocol.SyncIndexPayload>(packet.payload)
+                pendingSyncIndexDeferred?.complete(payload.items)
+            }
+
+            CableProtocol.PacketType.SPEED_TEST_DATA -> {
+                // Paquete de prueba de velocidad: leer secuencia (primeros 4B) y responder ACK inmediato
+                val seq = if (packet.payload.size >= 4) {
+                    java.nio.ByteBuffer.wrap(packet.payload, 0, 4).int
+                } else 0
+                val ack = CableProtocol.SpeedTestAckPayload(sequenceId = seq, bytesReceived = packet.payload.size)
+                activeTransport?.let { transport ->
+                    runCatching {
+                        CableProtocol.writePacket(
+                            transport.outputStream,
+                            CableProtocol.PacketType.SPEED_TEST_ACK,
+                            CableProtocol.encodeJson(ack)
+                        )
+                    }
+                }
+            }
+
+            CableProtocol.PacketType.SPEED_TEST_ACK -> {
+                val ack = CableProtocol.decodeJson<CableProtocol.SpeedTestAckPayload>(packet.payload)
+                speedTestAcks.remove(ack.sequenceId)?.complete(ack)
+            }
         }
     }
 
@@ -665,8 +900,12 @@ class UsbLinkManager(
             runCatching { writer.outputStream?.close() }
             writer.outputStream = null
 
-            val actualSha = writer.partFile.inputStream().use { CableProtocol.computeSha256(it) }
-            val verified = actualSha.equals(writer.meta.sha256, ignoreCase = true)
+            val verified = if (writer.meta.sha256 == "SKIP") {
+                true
+            } else {
+                val actualSha = writer.partFile.inputStream().use { CableProtocol.computeSha256(it) }
+                actualSha.equals(writer.meta.sha256, ignoreCase = true)
+            }
             var savedPath: String? = null
             if (verified) {
                 val settings = settingsDataStore.settingsFlow.first()
@@ -865,7 +1104,14 @@ class UsbLinkManager(
                     )
                 )
 
-                val buffer = ByteArray(CableProtocol.CHUNK_SIZE_BYTES)
+                val currentSettings = settingsDataStore.settingsFlow.first()
+                val resolvedKb = if (currentSettings.usbChunkSizeKb <= 0) {
+                    if (_connectionState.value.hardwareStatus == UsbHardwareStatus.CONNECTED_HOST) 128 else 64
+                } else {
+                    currentSettings.usbChunkSizeKb
+                }
+                val chunkSize = (resolvedKb * 1024).coerceIn(32 * 1024, 128 * 1024)
+                val buffer = ByteArray(chunkSize)
                 var windowStartMs = System.currentTimeMillis()
                 var windowBytes = 0L
 
@@ -878,9 +1124,13 @@ class UsbLinkManager(
                     }
 
                     val startOffset = if (resumeFromOffsets) existingItem?.transferredBytes ?: 0L else 0L
-                    val sha256 = mediaStorage.openCandidateInputStream(candidate.uriString)?.use {
-                        CableProtocol.computeSha256(it)
-                    } ?: throw IOException("No se pudo leer el archivo ${candidate.name}")
+                    val sha256 = if (currentSettings.verifySha256) {
+                        mediaStorage.openCandidateInputStream(candidate.uriString)?.use {
+                            CableProtocol.computeSha256(it)
+                        } ?: throw IOException("No se pudo leer el archivo ${candidate.name}")
+                    } else {
+                        "SKIP"
+                    }
 
                     val meta = CableProtocol.FileMetaPayload(
                         fileId = candidate.id,
@@ -1155,7 +1405,74 @@ class UsbLinkManager(
         _transferState.value = TransferSessionState()
     }
 
-    private fun handlePhysicalDisconnect() {
+    /**
+     * Cuando falla un latido o lectura, intenta reconectar durante 10 s mostrando «Reconectando…»
+     * antes de declarar desconexión definitiva.
+     */
+    private fun handleConnectionLossDetected() {
+        if (reconnectJob?.isActive == true) return
+        closeTransportOnly()
+        screenCastEngine.stopSenderEncoding()
+        screenCastEngine.stopReceiverDecoder()
+
+        if (_transferState.value.isActive) {
+            pauseRequested.set(true)
+            _transferState.update {
+                it.copy(
+                    isPaused = true,
+                    cableInterrupted = true,
+                    speedBytesPerSec = 0L,
+                    errorMessage = "Enlace USB interrumpido: intentando reconectar automáticamente…"
+                )
+            }
+            CableTransferService.updateProgress(context, _transferState.value.percentInt, 0L, paused = true)
+        }
+
+        reconnectJob = scope.launch {
+            val settings = runCatching { settingsDataStore.settingsFlow.first() }.getOrNull()
+            val shouldReconnect = settings?.autoReconnectUsb != false
+            val maxWindowMs = ((settings?.connectionTimeoutSeconds ?: 10).coerceIn(5, 30)) * 1000L
+
+            if (!shouldReconnect) {
+                handleFinalDisconnect("Cable desconectado")
+                return@launch
+            }
+
+            val startMs = System.currentTimeMillis()
+            var attempt = 0
+            while (System.currentTimeMillis() - startMs < maxWindowMs) {
+                attempt++
+                _connectionState.update {
+                    it.copy(
+                        hardwareStatus = UsbHardwareStatus.RECONNECTING,
+                        reconnectAttempt = attempt,
+                        activeUsbModeLabel = "Reconectando…",
+                        diagnosticMessage = "Intentando recuperar el canal USB ($attempt)…"
+                    )
+                }
+                if (!_transferState.value.isActive) {
+                    CableTransferService.notifyReconnecting(context, attempt)
+                }
+
+                val acc = runCatching { usbManager.accessoryList?.firstOrNull() }.getOrNull()
+                if (acc != null && usbManager.hasPermission(acc)) {
+                    openAccessoryChannel(acc)
+                    if (activeTransport?.isOpen == true) return@launch
+                }
+                val dev = runCatching { usbManager.deviceList.values.firstOrNull() }.getOrNull()
+                if (dev != null && usbManager.hasPermission(dev) && AoaHandshake.isAoaDevice(dev)) {
+                    openHostDeviceChannel(dev)
+                    if (activeTransport?.isOpen == true) return@launch
+                }
+                delay(700L)
+            }
+            handleFinalDisconnect("Cable desconectado")
+        }
+    }
+
+    private fun handleFinalDisconnect(reasonLabel: String) {
+        reconnectJob?.cancel()
+        reconnectJob = null
         closeTransportOnly()
         screenCastEngine.stopSenderEncoding()
         screenCastEngine.stopReceiverDecoder()
@@ -1166,10 +1483,12 @@ class UsbLinkManager(
                     isPaused = true,
                     cableInterrupted = true,
                     speedBytesPerSec = 0L,
-                    errorMessage = "El cable USB se desconectó a mitad de la transferencia. Reconecta el cable y pulsa REANUDAR."
+                    errorMessage = "Cable desconectado. Vuelve a conectarlo para reanudar sin empezar de cero."
                 )
             }
             CableTransferService.updateProgress(context, _transferState.value.percentInt, 0L, paused = true)
+        } else {
+            CableTransferService.stop(context)
         }
         _screenShareState.update {
             it.copy(isSharingLocalScreen = false, isViewingRemoteScreen = false, currentFps = 0)
@@ -1180,15 +1499,242 @@ class UsbLinkManager(
                 peerModel = null,
                 peerRole = DeviceRole.NONE,
                 roleConflict = false,
-                activeUsbModeLabel = "Sin cable"
+                reconnectAttempt = 0,
+                lastPingLatencyMs = null,
+                activeUsbModeLabel = reasonLabel,
+                diagnosticMessage = "Cable desconectado. Conecta ambos teléfonos por USB-C o adaptador OTG para retomar."
             )
         }
     }
 
     private fun closeTransportOnly() {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
         readerJob?.cancel()
         readerJob = null
         runCatching { activeTransport?.close() }
         activeTransport = null
+    }
+
+    /**
+     * Envía texto o enlace del portapapeles al otro teléfono por el mismo canal USB.
+     */
+    suspend fun sendSharedClipboard(text: String): Boolean {
+        val clean = text.trim()
+        if (clean.isEmpty()) return false
+        val transport = activeTransport ?: return false
+        val payload = CableProtocol.ClipboardPayload(clean, System.currentTimeMillis())
+        return runCatching {
+            CableProtocol.writePacket(
+                transport.outputStream,
+                CableProtocol.PacketType.CLIPBOARD_SYNC,
+                CableProtocol.encodeJson(payload)
+            )
+            _clipboardState.update { it.copy(lastSentText = clean) }
+            logger.record("HERRAMIENTAS", "Portapapeles enviado por USB (${clean.length} caracteres)")
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Solicita al teléfono receptor el índice de archivos existentes para filtrar «Solo lo nuevo».
+     */
+    suspend fun fetchPeerSyncIndex(timeoutMs: Long = 8000L): List<CableProtocol.SyncIndexItem>? {
+        val transport = activeTransport ?: return null
+        val deferred = CompletableDeferred<List<CableProtocol.SyncIndexItem>>()
+        pendingSyncIndexDeferred = deferred
+        val sent = runCatching {
+            CableProtocol.writePacket(
+                transport.outputStream,
+                CableProtocol.PacketType.SYNC_INDEX_REQUEST,
+                ByteArray(0)
+            )
+        }.isSuccess
+        if (!sent) {
+            pendingSyncIndexDeferred = null
+            return null
+        }
+        return withTimeoutOrNull(timeoutMs) { deferred.await() }.also {
+            pendingSyncIndexDeferred = null
+        }
+    }
+
+    /**
+     * Ejecuta una prueba real de rendimiento (4 MB) sobre el canal USB ya conectado.
+     */
+    suspend fun runCableSpeedTest(): SpeedTestResult {
+        val transport = activeTransport ?: return SpeedTestResult(
+            verdict = "Conecta el cable USB entre ambos teléfonos para medir la velocidad real."
+        ).also { _speedTestState.value = it }
+
+        _speedTestState.value = SpeedTestResult(
+            isRunning = true,
+            verdict = "Transfiriendo bloques de prueba por el cable…"
+        )
+        logger.record("VELOCIDAD", "Iniciando prueba de velocidad USB (4 MB)")
+
+        val totalPackets = 64
+        val blockSize = 64 * 1024
+        val startMs = System.currentTimeMillis()
+        var totalSent = 0L
+
+        for (seq in 1..totalPackets) {
+            val payload = ByteArray(blockSize)
+            java.nio.ByteBuffer.wrap(payload, 0, 4).putInt(seq)
+            val ackDeferred = CompletableDeferred<CableProtocol.SpeedTestAckPayload>()
+            speedTestAcks[seq] = ackDeferred
+
+            val writeOk = runCatching {
+                CableProtocol.writePacket(
+                    transport.outputStream,
+                    CableProtocol.PacketType.SPEED_TEST_DATA,
+                    payload
+                )
+            }.isSuccess
+
+            if (!writeOk) {
+                speedTestAcks.remove(seq)
+                val fail = SpeedTestResult(
+                    isRunning = false,
+                    verdict = "Error de escritura USB durante la prueba. Revisa el conector o cambia de cable."
+                )
+                _speedTestState.value = fail
+                return fail
+            }
+
+            val ack = withTimeoutOrNull(4000L) { ackDeferred.await() }
+            speedTestAcks.remove(seq)
+            if (ack == null) {
+                val timeoutResult = SpeedTestResult(
+                    isRunning = false,
+                    verdict = "El otro teléfono no confirmó el paquete de prueba a tiempo."
+                )
+                _speedTestState.value = timeoutResult
+                return timeoutResult
+            }
+            totalSent += blockSize
+        }
+
+        val elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+        val mbPerSec = (totalSent.toDouble() / (1024.0 * 1024.0)) / (elapsedMs.toDouble() / 1000.0)
+        val rtt = _connectionState.value.lastPingLatencyMs
+        val verdict = when {
+            mbPerSec >= 35.0 -> "Excelente (USB 3.x de alta velocidad · ideal para videos 4K y apps)"
+            mbPerSec >= 12.0 -> "Buena (USB 2.0 rápido · estable para archivos y pantalla)"
+            mbPerSec >= 4.0 -> "Aceptable (cable USB estándar · funciona sin cortes)"
+            else -> "Lenta · prueba con otro cable USB-C de datos más corto"
+        }
+
+        val finalResult = SpeedTestResult(
+            isRunning = false,
+            mbPerSec = mbPerSec,
+            bytesTransferred = totalSent,
+            durationMs = elapsedMs,
+            rttMs = rtt,
+            verdict = verdict
+        )
+        _speedTestState.value = finalResult
+        logger.record("VELOCIDAD", "Resultado prueba USB: %.1f MB/s en ${elapsedMs}ms".format(mbPerSec))
+        return finalResult
+    }
+
+    /**
+     * Comprueba de forma real si el cable conectado soporta líneas de datos o es solo de carga.
+     */
+    fun inspectCable(): CableInspectionResult {
+        val devices = runCatching { usbManager.deviceList.values.toList() }.getOrElse { emptyList() }
+        val accessories = runCatching { usbManager.accessoryList.orEmpty().toList() }.getOrElse { emptyList() }
+
+        return when {
+            activeTransport?.isOpen == true -> CableInspectionResult(
+                statusTitle = "Cable apto para datos · Enlace activo",
+                detail = "Modo actual: ${activeTransport?.modeDescription}. Transferencia bidireccional verificada.",
+                isDataCapable = true,
+                isChargeOnly = false
+            )
+            accessories.isNotEmpty() || devices.isNotEmpty() -> CableInspectionResult(
+                statusTitle = "Cable de datos detectado",
+                detail = "El sistema detectó enumeración USB real (${devices.size} Host, ${accessories.size} Accesorio). Concede el permiso si aparece en pantalla.",
+                isDataCapable = true,
+                isChargeOnly = false
+            )
+            lastUsbStateConnected && !lastUsbStateConfigured && !lastUsbHostConnected -> CableInspectionResult(
+                statusTitle = "Este cable solo carga: cambia de cable para pasar archivos",
+                detail = "Se detectó alimentación eléctrica USB, pero no hay configuración de líneas de datos ni enumeración OTG.",
+                isDataCapable = false,
+                isChargeOnly = true
+            )
+            lastUsbStateConnected || lastUsbHostConnected -> CableInspectionResult(
+                statusTitle = "Cable conectado · esperando respuesta del otro teléfono",
+                detail = "Hay señal física USB. Abre CABLELINK RD en el otro teléfono y confirma que esté en modo transferencia de datos.",
+                isDataCapable = true,
+                isChargeOnly = false
+            )
+            else -> CableInspectionResult(
+                statusTitle = "No hay ningún cable USB conectado",
+                detail = "Conecta ambos teléfonos con un cable USB-C a USB-C o adaptador OTG y pulsa de nuevo.",
+                isDataCapable = false,
+                isChargeOnly = false
+            )
+        }
+    }
+
+    /**
+     * Recopila información real del hardware USB y almacenamiento para la pantalla Herramientas.
+     */
+    fun collectUsbDiagnostics(): com.example.model.UsbDiagnosticSnapshot {
+        val pm = context.packageManager
+        val supportsHost = pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_USB_HOST)
+        val supportsAccessory = pm.hasSystemFeature(android.content.pm.PackageManager.FEATURE_USB_ACCESSORY)
+        val devices = runCatching { usbManager.deviceList.values.toList() }.getOrElse { emptyList() }
+        val accessories = runCatching { usbManager.accessoryList.orEmpty().toList() }.getOrElse { emptyList() }
+
+        val devSummary = if (devices.isEmpty()) {
+            "Ningún dispositivo USB Host detectado"
+        } else {
+            devices.joinToString("\n") { d ->
+                "VID:0x${d.vendorId.toString(16)} PID:0x${d.productId.toString(16)} · Interfaces: ${d.interfaceCount}"
+            }
+        }
+        val accSummary = if (accessories.isEmpty()) {
+            "Ningún accesorio AOA detectado"
+        } else {
+            accessories.joinToString("\n") { a ->
+                "${a.manufacturer ?: "Android"} ${a.model ?: "Accesorio"}"
+            }
+        }
+
+        val stat = android.os.StatFs(android.os.Environment.getDataDirectory().path)
+        val freeBytes = stat.availableBytes
+        val totalBytes = stat.totalBytes
+
+        val tempDir = File(context.filesDir, "partial_transfers")
+        val partialBytes = tempDir.listFiles()?.sumOf { it.length() } ?: 0L
+
+        return com.example.model.UsbDiagnosticSnapshot(
+            supportsUsbHost = supportsHost,
+            supportsUsbAccessory = supportsAccessory,
+            supportsAvcCodec = screenCastEngine.supportsAvcHardwareOrSoftware(),
+            attachedDeviceSummary = devSummary,
+            attachedAccessorySummary = accSummary,
+            transportMode = activeTransport?.modeDescription ?: "Inactivo",
+            lastPingMs = _connectionState.value.lastPingLatencyMs,
+            freeStorageBytes = freeBytes,
+            totalStorageBytes = totalBytes,
+            partialTempBytes = partialBytes
+        )
+    }
+
+    fun clearPartialTempFiles(): Long {
+        val tempDir = File(context.filesDir, "partial_transfers")
+        val freed = tempDir.listFiles()?.sumOf { file ->
+            val len = file.length()
+            if (file.delete()) len else 0L
+        } ?: 0L
+        val cacheFreed = context.cacheDir.listFiles()?.sumOf { file ->
+            val len = if (file.isFile) file.length() else 0L
+            if (file.isFile && file.delete()) len else 0L
+        } ?: 0L
+        return freed + cacheFreed
     }
 }

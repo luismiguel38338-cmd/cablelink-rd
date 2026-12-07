@@ -42,7 +42,12 @@ object CableProtocol {
         SCREEN_CONFIG(7),
         SCREEN_FRAME(8),
         PING(9),
-        PONG(10);
+        PONG(10),
+        CLIPBOARD_SYNC(11),
+        SYNC_INDEX_REQUEST(12),
+        SYNC_INDEX_RESPONSE(13),
+        SPEED_TEST_DATA(14),
+        SPEED_TEST_ACK(15);
 
         companion object {
             fun fromCode(code: Byte): PacketType? = entries.firstOrNull { it.code == code }
@@ -106,6 +111,29 @@ object CableProtocol {
         val height: Int,
         val qualityName: String,
         val codecMime: String = "video/avc"
+    )
+
+    @Serializable
+    data class ClipboardPayload(
+        val text: String,
+        val timestampMillis: Long
+    )
+
+    @Serializable
+    data class SyncIndexItem(
+        val fileName: String,
+        val sizeBytes: Long
+    )
+
+    @Serializable
+    data class SyncIndexPayload(
+        val items: List<SyncIndexItem>
+    )
+
+    @Serializable
+    data class SpeedTestAckPayload(
+        val sequenceId: Int,
+        val bytesReceived: Int
     )
 
     data class Packet(

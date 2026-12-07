@@ -1,5 +1,6 @@
 package com.example.model
 
+import com.example.update.AutoUpdateMode
 import kotlinx.serialization.Serializable
 
 /**
@@ -20,6 +21,7 @@ enum class UsbHardwareStatus {
     CABLE_DETECTED_WAITING_MODE,
     PERMISSION_REQUIRED,
     CONNECTING_AOA,
+    RECONNECTING,
     CONNECTED_HOST,
     CONNECTED_ACCESSORY,
     UNSUPPORTED_OR_CHARGE_ONLY
@@ -37,10 +39,16 @@ data class ConnectionUiState(
     val roleConflict: Boolean = false,
     val diagnosticMessage: String? = null,
     val activeUsbModeLabel: String = "Sin cable",
-    val usbPermissionPending: Boolean = false
+    val usbPermissionPending: Boolean = false,
+    val lastPingLatencyMs: Long? = null,
+    val reconnectAttempt: Int = 0,
+    val isChargeOnlyCable: Boolean = false
 ) {
     val isCablePhysicallyConnected: Boolean
         get() = hardwareStatus != UsbHardwareStatus.DISCONNECTED
+
+    val isReconnecting: Boolean
+        get() = hardwareStatus == UsbHardwareStatus.RECONNECTING
 
     val isDataChannelReady: Boolean
         get() = hardwareStatus == UsbHardwareStatus.CONNECTED_HOST ||
@@ -163,6 +171,7 @@ enum class ScreenQuality(
     val bitrateBps: Int,
     val fps: Int
 ) {
+    AHORRO("Ahorro (480p)", 480, 854, 1_200_000, 24),
     FLUIDA("Fluida (720p)", 720, 1280, 2_500_000, 30),
     HD("Calidad HD (1080p)", 1080, 1920, 5_000_000, 60)
 }
@@ -183,14 +192,92 @@ data class ScreenShareState(
 )
 
 /**
- * Preferencias persistentes del usuario.
+ * Preferencias persistentes completas de CABLELINK RD.
  */
 data class AppSettings(
     val destinationFolderName: String = "CableLink",
     val defaultScreenQuality: ScreenQuality = ScreenQuality.HD,
     val keepScreenOn: Boolean = true,
     val soundOnComplete: Boolean = true,
-    val vibrateOnComplete: Boolean = false
+    val vibrateOnComplete: Boolean = false,
+    val keepConnectionScreenOff: Boolean = true,
+    val autoReconnectUsb: Boolean = true,
+    val keepAlivePingEnabled: Boolean = true,
+    val connectionTimeoutSeconds: Int = 10,
+    val usbChunkSizeKb: Int = 0, // 0 = Automático (ajusta 64–128 KB según cable)
+    val verifySha256: Boolean = true,
+    val autoCheckUpdates: Boolean = true,
+    val wifiOnlyUpdates: Boolean = false,
+    val autoUpdateMode: AutoUpdateMode = AutoUpdateMode.FLEXIBLE,
+    val lastUpdateCheckMillis: Long = 0L
+)
+
+/**
+ * Diagnóstico real de hardware USB y capacidades del teléfono para la sección Herramientas.
+ */
+data class UsbDiagnosticSnapshot(
+    val supportsUsbHost: Boolean = false,
+    val supportsUsbAccessory: Boolean = false,
+    val supportsAvcCodec: Boolean = false,
+    val attachedDeviceSummary: String = "Ningún dispositivo USB Host detectado",
+    val attachedAccessorySummary: String = "Ningún accesorio AOA detectado",
+    val transportMode: String = "Inactivo",
+    val lastPingMs: Long? = null,
+    val freeStorageBytes: Long = 0L,
+    val totalStorageBytes: Long = 0L,
+    val partialTempBytes: Long = 0L
+)
+
+/**
+ * Resultado real de la inspección de cable USB («Revisar el cable»).
+ */
+data class CableInspectionResult(
+    val statusTitle: String = "Pulsa para analizar el cable conectado",
+    val detail: String = "Comprueba si el cable USB tiene líneas de datos reales o es solo de carga.",
+    val isDataCapable: Boolean = false,
+    val isChargeOnly: Boolean = false
+)
+
+/**
+ * Estado en tiempo real de la prueba de velocidad por el cable USB.
+ */
+data class SpeedTestResult(
+    val isRunning: Boolean = false,
+    val mbPerSec: Double = 0.0,
+    val bytesTransferred: Long = 0L,
+    val durationMs: Long = 0L,
+    val rttMs: Long? = null,
+    val verdict: String = "Mide la velocidad real de tu cable USB actual."
+)
+
+/**
+ * Estado del portapapeles compartido bidireccional por USB.
+ */
+data class SharedClipboardState(
+    val lastSentText: String? = null,
+    val lastReceivedText: String? = null,
+    val lastReceivedAtMillis: Long? = null
+)
+
+/**
+ * Resultado de la herramienta «Solo lo nuevo» (comparación de archivos con el otro teléfono).
+ */
+data class SmartSyncSummary(
+    val isComparing: Boolean = false,
+    val scannedCount: Int = 0,
+    val alreadyOnPeerCount: Int = 0,
+    val newCandidates: List<TransferCandidate> = emptyList(),
+    val statusMessage: String = "Elige una carpeta o selección para comparar con el otro teléfono."
+)
+
+/**
+ * Entrada del registro interno de conexión exportable desde Ajustes.
+ */
+data class ConnectionLogEntry(
+    val timestampMillis: Long,
+    val timeLabel: String,
+    val category: String,
+    val message: String
 )
 
 /**

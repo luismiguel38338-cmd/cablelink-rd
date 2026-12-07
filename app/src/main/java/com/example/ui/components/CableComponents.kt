@@ -260,6 +260,7 @@ fun UsbStatusPill(
         UsbHardwareStatus.CONNECTED_HOST,
         UsbHardwareStatus.CONNECTED_ACCESSORY -> SuccessGreen
         UsbHardwareStatus.CONNECTING_AOA,
+        UsbHardwareStatus.RECONNECTING,
         UsbHardwareStatus.CABLE_DETECTED_WAITING_MODE,
         UsbHardwareStatus.PERMISSION_REQUIRED -> WarningAmber
         UsbHardwareStatus.UNSUPPORTED_OR_CHARGE_ONLY -> ErrorRed

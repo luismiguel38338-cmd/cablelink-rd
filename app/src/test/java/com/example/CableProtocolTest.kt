@@ -88,4 +88,30 @@ class CableProtocolTest {
         assertEquals("1 min 12 s", formatEta(72L))
         assertEquals("45 s", formatEta(45L))
     }
+
+    @Test
+    fun `tools protocol packets roundtrip cleanly`() {
+        val out = ByteArrayOutputStream()
+        val clip = CableProtocol.ClipboardPayload("https://lmproduce.com", 1730000000L)
+        CableProtocol.writePacket(out, CableProtocol.PacketType.CLIPBOARD_SYNC, CableProtocol.encodeJson(clip))
+        val pkt1 = CableProtocol.readPacket(ByteArrayInputStream(out.toByteArray()))
+        assertEquals(CableProtocol.PacketType.CLIPBOARD_SYNC, pkt1.type)
+        val decodedClip = CableProtocol.decodeJson<CableProtocol.ClipboardPayload>(pkt1.payload)
+        assertEquals("https://lmproduce.com", decodedClip.text)
+
+        val out2 = ByteArrayOutputStream()
+        val syncPayload = CableProtocol.SyncIndexPayload(listOf(CableProtocol.SyncIndexItem("foto.jpg", 4096L)))
+        CableProtocol.writePacket(out2, CableProtocol.PacketType.SYNC_INDEX_RESPONSE, CableProtocol.encodeJson(syncPayload))
+        val pkt2 = CableProtocol.readPacket(ByteArrayInputStream(out2.toByteArray()))
+        assertEquals(CableProtocol.PacketType.SYNC_INDEX_RESPONSE, pkt2.type)
+        assertEquals(1, CableProtocol.decodeJson<CableProtocol.SyncIndexPayload>(pkt2.payload).items.size)
+    }
+
+    @Test
+    fun `version comparator detects newer remote version tags accurately`() {
+        org.junit.Assert.assertTrue(com.example.update.PlayUpdateManager.isNewerVersion("v1.1.0", "1.0"))
+        org.junit.Assert.assertTrue(com.example.update.PlayUpdateManager.isNewerVersion("2.0", "1.9.9"))
+        org.junit.Assert.assertFalse(com.example.update.PlayUpdateManager.isNewerVersion("v1.0", "1.0"))
+        org.junit.Assert.assertFalse(com.example.update.PlayUpdateManager.isNewerVersion("0.9.5", "1.0"))
+    }
 }

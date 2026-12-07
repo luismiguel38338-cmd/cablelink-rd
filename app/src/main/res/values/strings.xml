@@ -25,4 +25,7 @@
     <string name="notif_action_resume">Reanudar</string>
     <string name="notif_action_cancel">Cancelar</string>
     <string name="notif_action_stop">Detener</string>
+    <string name="notif_usb_connected_idle">Enlace USB activo entre teléfonos</string>
+    <string name="notif_usb_reconnecting">Reconectando enlace USB…</string>
+    <string name="tools_title">HERRAMIENTAS</string>
 </resources>

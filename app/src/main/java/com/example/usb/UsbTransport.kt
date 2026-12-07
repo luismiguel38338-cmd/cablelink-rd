@@ -11,6 +11,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Canal de flujo bidireccional sobre USB (Host o Accesorio).
@@ -19,6 +20,7 @@ interface UsbTransport : Closeable {
     val inputStream: InputStream
     val outputStream: OutputStream
     val modeDescription: String
+    val isOpen: Boolean
 }
 
 /**
@@ -27,28 +29,40 @@ interface UsbTransport : Closeable {
 class UsbAccessoryTransport(
     private val pfd: ParcelFileDescriptor
 ) : UsbTransport {
+    private val closed = AtomicBoolean(false)
     override val inputStream: InputStream = FileInputStream(pfd.fileDescriptor)
     override val outputStream: OutputStream = FileOutputStream(pfd.fileDescriptor)
     override val modeDescription: String = "Accesorio USB (AOA)"
+    override val isOpen: Boolean get() = !closed.get()
 
     override fun close() {
-        runCatching { inputStream.close() }
-        runCatching { outputStream.close() }
-        runCatching { pfd.close() }
+        if (closed.compareAndSet(false, true)) {
+            runCatching { inputStream.close() }
+            runCatching { outputStream.close() }
+            runCatching { pfd.close() }
+        }
     }
 }
 
 /**
  * Transporte en modo Host USB usando transferencias Bulk IN/OUT hacia el otro teléfono.
+ *
+ * IMPORTANTE: bulkTransfer(..., timeout) devuelve -1 cuando no hay datos en el intervalo
+ * de espera (timeout normal de inactividad), NO necesariamente por desconexión del cable.
+ * Por ello verificamos isDeviceStillPresent() antes de lanzar IOException para evitar que
+ * el enlace se caiga segundos después de conectar.
  */
 class UsbHostTransport(
     private val connection: UsbDeviceConnection,
     private val usbInterface: UsbInterface,
     private val inEndpoint: UsbEndpoint,
-    private val outEndpoint: UsbEndpoint
+    private val outEndpoint: UsbEndpoint,
+    private val isDeviceStillPresent: () -> Boolean
 ) : UsbTransport {
 
+    private val closed = AtomicBoolean(false)
     override val modeDescription: String = "Host USB (Bulk OTG)"
+    override val isOpen: Boolean get() = !closed.get()
 
     override val inputStream: InputStream = object : InputStream() {
         private var currentBuffer = ByteArray(0)
@@ -64,14 +78,22 @@ class UsbHostTransport(
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             if (len == 0) return 0
             while (position >= currentBuffer.size) {
-                val transferred = connection.bulkTransfer(inEndpoint, readScratch, readScratch.size, 2500)
-                if (transferred < 0) {
-                    throw IOException("Conexión USB interrumpida o sin respuesta del equipo receptor")
-                }
+                if (closed.get()) return -1
+                val transferred = connection.bulkTransfer(inEndpoint, readScratch, readScratch.size, 1000)
                 if (transferred > 0) {
                     currentBuffer = readScratch.copyOf(transferred)
                     position = 0
                     break
+                }
+                if (closed.get()) return -1
+                // transferred <= 0 puede ser timeout de espera en reposo; comprobar si el cable sigue presente
+                if (!isDeviceStillPresent()) {
+                    throw IOException("El dispositivo USB se desconectó físicamente")
+                }
+                try {
+                    Thread.sleep(15)
+                } catch (_: InterruptedException) {
+                    return -1
                 }
             }
             val toCopy = minOf(len, currentBuffer.size - position)
@@ -90,11 +112,15 @@ class UsbHostTransport(
             var remaining = len
             var currentOffset = off
             while (remaining > 0) {
+                if (closed.get()) throw IOException("Transporte USB cerrado")
                 val chunk = minOf(remaining, 16 * 1024)
                 val slice = b.copyOfRange(currentOffset, currentOffset + chunk)
-                val sent = connection.bulkTransfer(outEndpoint, slice, slice.size, 2500)
+                val sent = connection.bulkTransfer(outEndpoint, slice, slice.size, 5000)
                 if (sent < 0) {
-                    throw IOException("Error al escribir datos por el cable USB")
+                    if (!isDeviceStillPresent()) {
+                        throw IOException("Cable USB desconectado al enviar datos")
+                    }
+                    throw IOException("Tiempo de espera agotado al escribir datos por USB")
                 }
                 currentOffset += sent
                 remaining -= sent
@@ -103,8 +129,10 @@ class UsbHostTransport(
     }
 
     override fun close() {
-        runCatching { connection.releaseInterface(usbInterface) }
-        runCatching { connection.close() }
+        if (closed.compareAndSet(false, true)) {
+            runCatching { connection.releaseInterface(usbInterface) }
+            runCatching { connection.close() }
+        }
     }
 }
 

@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Cast
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Send
@@ -319,6 +320,7 @@ fun ConnectedScreen(
     onNavigateSendFiles: () -> Unit,
     onNavigateGamesAndApps: () -> Unit,
     onNavigateScreenShare: () -> Unit,
+    onNavigateTools: () -> Unit,
     onChangeRole: () -> Unit,
     onRefreshUsb: () -> Unit,
     onBack: () -> Unit,
@@ -484,6 +486,16 @@ fun ConnectedScreen(
                         icon = Icons.Rounded.Cast,
                         onClick = onNavigateScreenShare,
                         modifier = Modifier.testTag("connected_screen_share_button")
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    ActionRowCard(
+                        title = "Herramientas USB",
+                        subtitle = "Contactos, portapapeles, solo lo nuevo, velocidad y respaldo",
+                        icon = Icons.Rounded.Build,
+                        onClick = onNavigateTools,
+                        modifier = Modifier.testTag("connected_tools_button")
                     )
 
                     Spacer(modifier = Modifier.height(20.dp))

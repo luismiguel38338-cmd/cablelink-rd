@@ -285,6 +285,69 @@ class MediaStorageHelper(private val context: Context) {
         }.getOrNull()
     }
 
+    /**
+     * Lista nombres y tamaños de archivos ya presentes en almacenamiento compartido/CableLink
+     * para la herramienta inteligente «Solo lo nuevo».
+     */
+    suspend fun listExistingReceivedIndex(): List<com.example.usb.CableProtocol.SyncIndexItem> =
+        withContext(Dispatchers.IO) {
+            val result = mutableListOf<com.example.usb.CableProtocol.SyncIndexItem>()
+            val resolver = context.contentResolver
+            val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                listOf(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                )
+            } else {
+                emptyList()
+            }
+
+            uris.forEach { collection ->
+                runCatching {
+                    resolver.query(
+                        collection,
+                        arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                        val sizeIdx = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                        while (cursor.moveToNext() && result.size < 4000) {
+                            val name = if (nameIdx >= 0) cursor.getString(nameIdx) else null
+                            val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
+                            if (!name.isNullOrBlank()) {
+                                result.add(com.example.usb.CableProtocol.SyncIndexItem(name, size))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Incluir también carpeta externa propia en equipos API 26–28
+            context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.walkTopDown()
+                ?.filter { it.isFile }
+                ?.take(1000)
+                ?.forEach { file ->
+                    result.add(com.example.usb.CableProtocol.SyncIndexItem(file.name, file.length()))
+                }
+
+            result
+        }
+
+    fun buildShareFileIntent(file: File, mimeType: String = "text/plain"): Intent? {
+        return runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            Intent(Intent.ACTION_SEND).apply {
+                type = mimeType
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }.getOrNull()
+    }
+
     private fun copyStream(input: InputStream, output: OutputStream) {
         val buffer = ByteArray(64 * 1024)
         while (true) {

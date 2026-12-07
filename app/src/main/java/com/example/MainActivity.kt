@@ -75,6 +75,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val updateResumeLauncher =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { }
+
+    override fun onResume() {
+        super.onResume()
+        mainViewModel.resumeImmediateUpdateIfInProgress(this, updateResumeLauncher)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
